@@ -1,0 +1,6 @@
+Arihant Desk source package.
+Install backend requirements and frontend npm dependencies as described in README.md.
+Local API keys (.env.local and backend/.env), PostgreSQL data, old backups,
+virtual environments, node_modules, and build outputs are intentionally excluded.
+For Firecrawl Generate, put FIRECRAWL_API_KEY and
+FIRECRAWL_GENERATE_ENABLED=true in the root .env.local.

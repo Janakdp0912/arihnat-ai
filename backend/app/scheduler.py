@@ -1,0 +1,151 @@
+import logging
+
+from apscheduler.schedulers.background import BackgroundScheduler
+
+from .auto_summary import run_auto_summaries
+from .logging_setup import job
+from .config import settings
+from .live_session_jobs import save_closed_sessions
+from .pipeline import ai_label_job, run_pipeline_sync
+from .article_text import article_job
+from .monitor import run_monitor
+from .nse_master import refresh_nse_master
+from .research.runner import run_research
+from .retention import run_retention
+
+log = logging.getLogger(__name__)
+_scheduler: BackgroundScheduler | None = None
+
+
+def start_scheduler() -> BackgroundScheduler | None:
+    global _scheduler
+    if not settings.schedule_enabled or _scheduler is not None:
+        return _scheduler
+    # The daily pipeline also builds the morning list, so both must run at the
+    # exchange's morning time, not 07:30 UTC (which is 13:00 IST).
+    _scheduler = BackgroundScheduler(timezone="Asia/Kolkata")
+    _scheduler.add_job(
+        job("daily_pipeline", run_pipeline_sync),
+        trigger="cron",
+        day_of_week="mon-fri",
+        hour=settings.schedule_hour,
+        minute=settings.schedule_minute,
+        id="daily_stock_pipeline",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    if settings.auto_summary_enabled:
+        _scheduler.add_job(
+            job("auto_summaries", run_auto_summaries, quiet_when_idle=True),
+            trigger="interval",
+            minutes=max(1, settings.auto_summary_interval_minutes),
+            id="auto_news_summaries",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+    # The AI labels new stories and brokerage reports in small batches, and
+    # retries anything left "AI pending" after a failed call.
+    _scheduler.add_job(
+        job("ai_label", ai_label_job, quiet_when_idle=True),
+        trigger="interval",
+        minutes=2,
+        id="ai_label_pending",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    _scheduler.add_job(
+        job("live_sessions", save_closed_sessions, quiet_when_idle=True),
+        trigger="interval",
+        minutes=5,
+        id="save_live_sessions",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    if settings.retention_enabled:
+        # Each market expires its own news just after local midnight. Running
+        # twice is harmless: the second pass finds nothing to delete.
+        for zone, job_id in (("Asia/Kolkata", "retention_india"), ("America/New_York", "retention_us")):
+            _scheduler.add_job(
+                job("retention", run_retention),
+                trigger="cron",
+                hour=0,
+                minute=5,
+                timezone=zone,
+                id=job_id,
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+    # Read the publisher's article for opened and high/medium-impact stories.
+    _scheduler.add_job(
+        job("read_articles", article_job, quiet_when_idle=True),
+        trigger="interval",
+        minutes=5,
+        id="read_articles",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    # News alerts for the stocks the user follows.
+    _scheduler.add_job(
+        job("monitor", run_monitor, quiet_when_idle=True),
+        trigger="interval",
+        minutes=3,
+        id="stock_monitor",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    # NSE's full equity list, refreshed before the India open.
+    _scheduler.add_job(
+        job("nse_master", refresh_nse_master),
+        trigger="cron",
+        hour=6,
+        minute=30,
+        id="nse_equity_list",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=6 * 3600,
+    )
+    # Brokerage research reports. The morning run searches broker sites (the
+    # costly part); the evening run only imports news calls and retries.
+    _scheduler.add_job(
+        job("research", run_research),
+        trigger="cron",
+        hour=19,
+        minute=30,
+        kwargs={"trigger": "schedule", "search": False},
+        id="research_reports_evening",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    # 06:45 so the morning's calls are read before the 07:30 Morning list.
+    _scheduler.add_job(
+        job("research", run_research),
+        trigger="cron",
+        hour=6,
+        minute=45,
+        id="research_reports",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    _scheduler.start()
+    for entry in _scheduler.get_jobs():
+        log.info("Scheduled %s: next run %s", entry.id, entry.next_run_time)
+    return _scheduler
+
+
+def stop_scheduler() -> None:
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.shutdown(wait=False)
+        _scheduler = None

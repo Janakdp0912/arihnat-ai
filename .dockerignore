@@ -1,0 +1,15 @@
+venv
+**/.venv
+**/node_modules
+frontend/dist
+backend/data
+backend/logs
+backend/tests
+**/__pycache__
+.pytest_cache
+.env
+.env.local
+**/.env
+**/.env.local
+agents/outputs
+docs
