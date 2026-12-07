@@ -373,10 +373,14 @@ def filter_items(db: Session, items: list[NewsItem], focus: dict | None) -> list
     if not focus:
         return list(items)
     symbols = _symbols_by_item(db, [i.id for i in items])
+    # Strict (Tracked / Preferred): the story must be about the stock: the AI
+    # tagged it, or the headline names it. A passing mention in the body (a
+    # CoreWeave story that lists SAP among peers) does not count.
+    strict = bool(focus.get("strict"))
     return [
         item for item in items
         if matches_focus(
-            focus, f"{item.title} {item.body or ''}", symbols.get(item.id, set()),
+            focus, item.title if strict else f"{item.title} {item.body or ''}", symbols.get(item.id, set()),
             item.source_name or "",
         )
     ]

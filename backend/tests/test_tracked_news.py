@@ -101,3 +101,20 @@ def test_duplicate_titles_across_publishers_appear_once():
     ]
     kept = routes._drop_duplicate_titles(items)
     assert [i.id for i in kept] == [2, 3, 4]
+
+
+def test_strict_focus_ignores_passing_mentions_in_the_body(db):
+    from app.models import NewsItem
+    from app.news_assistant import filter_items
+
+    sap = {"name": "SAP SE", "symbol": "SAP", "exchange": "NYSE", "market": "US", "aliases": ["SAP"], "verified": True}
+    about = NewsItem(source_key="t", source_name="T", url="https://e.com/1", market="US", content_hash="1",
+                     title="SAP grew its cloud backlog by 26%", body="")
+    mention = NewsItem(source_key="t", source_name="T", url="https://e.com/2", market="US", content_hash="2",
+                       title="Two reasons CoreWeave stocks are falling", body="Peers such as SAP and Oracle also fell.")
+    db.add_all([about, mention])
+    db.commit()
+    loose = {"companies": [sap], "topics": [], "publishers": []}
+    assert {i.id for i in filter_items(db, [about, mention], loose)} == {about.id, mention.id}
+    strict = {**loose, "strict": True}
+    assert [i.id for i in filter_items(db, [about, mention], strict)] == [about.id]

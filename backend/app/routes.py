@@ -419,7 +419,7 @@ def _section(db: Session, view: str, client: str, focus: str) -> tuple[dict | No
     stock_view, spec = tracked_news.view_focus(db, view, client)
     if stock_view:
         if spec is not None:
-            spec = {**spec, "newest_first": True}  # these sections always read latest first
+            spec = {**spec, "newest_first": True, "strict": True}  # latest first; only stories about the stock
         return spec, spec is None, False
     return parse_focus(focus), False, True
 
@@ -433,7 +433,7 @@ def _unified_feed(
     key = feed_cache.make_key(
         range_value, limit, market.upper(), q.strip(), event_type, keywords, only_open,
         (focus or {}).get("companies"), (focus or {}).get("topics"), (focus or {}).get("publishers"),
-        bool((focus or {}).get("newest_first")),
+        bool((focus or {}).get("newest_first")), bool((focus or {}).get("strict")),
     )
     hit = feed_cache.get(key)
     if hit is not None:

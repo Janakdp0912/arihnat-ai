@@ -11,6 +11,8 @@ interface Props {
   emptyText?: string
   /** Tracked / Preferred: every window reads newest first. */
   newestFirst?: boolean
+  /** Hint for the text filter box (stock sections filter only the stories shown). */
+  searchPlaceholder?: string
   items: FeedItem[]
   range: string
   loading: boolean
@@ -39,7 +41,7 @@ const ranges = [
 ]
 
 export default function NewsFeedPanel({
-  toolbar, emptyText, newestFirst = false, items, range, loading,
+  toolbar, emptyText, newestFirst = false, searchPlaceholder, items, range, loading,
   live, marketOpen, marketLabel, market, lastUpdated, liveBusy,
   query, keywords,
   onQueryChange, onOpenKeywords, onRangeChange,
@@ -112,7 +114,8 @@ export default function NewsFeedPanel({
       <div className="feed-search-row">
         <input
           className="search"
-          placeholder="Search stock, company, event or broker…"
+          placeholder={searchPlaceholder || 'Search stock, company, event or broker…'}
+          aria-label="Filter stories"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
         />
