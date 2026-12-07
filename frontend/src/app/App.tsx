@@ -180,7 +180,7 @@ export default function App() {
                   />
                 )}
                 newestFirst={news.view !== 'generic'}
-                searchPlaceholder={news.view === 'generic' ? undefined : 'Filter these stories by a word (e.g. results, order, target)…'}
+                hideSearch={news.view !== 'generic'}
                 emptyText={
                   news.view === 'tracked'
                     ? 'No stories yet for your Watchlist stocks in this window. New coverage is fetched every few minutes; try a longer range.'

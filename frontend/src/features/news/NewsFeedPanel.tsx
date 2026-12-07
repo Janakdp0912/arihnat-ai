@@ -11,8 +11,8 @@ interface Props {
   emptyText?: string
   /** Tracked / Preferred: every window reads newest first. */
   newestFirst?: boolean
-  /** Hint for the text filter box (stock sections filter only the stories shown). */
-  searchPlaceholder?: string
+  /** Hide the text search (Tracked / Preferred: the stock list is the filter). */
+  hideSearch?: boolean
   items: FeedItem[]
   range: string
   loading: boolean
@@ -41,7 +41,7 @@ const ranges = [
 ]
 
 export default function NewsFeedPanel({
-  toolbar, emptyText, newestFirst = false, searchPlaceholder, items, range, loading,
+  toolbar, emptyText, newestFirst = false, hideSearch = false, items, range, loading,
   live, marketOpen, marketLabel, market, lastUpdated, liveBusy,
   query, keywords,
   onQueryChange, onOpenKeywords, onRangeChange,
@@ -112,13 +112,15 @@ export default function NewsFeedPanel({
       )}
 
       <div className="feed-search-row">
-        <input
-          className="search"
-          placeholder={searchPlaceholder || 'Search stock, company, event or broker…'}
-          aria-label="Filter stories"
-          value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
-        />
+        {!hideSearch && (
+          <input
+            className="search"
+            placeholder="Search stock, company, event or broker…"
+            aria-label="Search stories"
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
+          />
+        )}
         <div className="event-chips">
           <button
             type="button"

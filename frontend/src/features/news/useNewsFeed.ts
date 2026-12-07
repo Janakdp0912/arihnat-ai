@@ -37,6 +37,9 @@ export function useNewsFeed({ market, setMarket, status, setStatus, refreshToken
   const genericRange = useRef(range)
   const client = clientId()
   const [query, setQuery] = useSessionState('ari-news-query', '')
+  // Tracked and Preferred have no text search (their stock list is the filter),
+  // so a word typed in Generic must not silently narrow them.
+  const feedQuery = view === 'generic' ? query : ''
   const [keywords, setKeywords] = useSessionState<string[]>('ari-news-keywords', [])
 
   const [feed, setFeed] = useState<FeedItem[]>([])
@@ -85,7 +88,7 @@ export function useNewsFeed({ market, setMarket, status, setStatus, refreshToken
     setLastUpdated(updatedCacheRef.current[feedKey] || '')
     const source = new EventSource(
       api.streamUrl(
-        range, feedLimit, market, query, 'all', keywordParam, view, client,
+        range, feedLimit, market, feedQuery, 'all', keywordParam, view, client,
       ),
     )
 
@@ -136,7 +139,7 @@ export function useNewsFeed({ market, setMarket, status, setStatus, refreshToken
     // setStatus and notify are stable, so they are left out of the deps.
   }, [
     range, feedLimit, market,
-    query, keywordParam, view, listVersion, refreshToken,
+    feedQuery, keywordParam, view, listVersion, refreshToken,
   ])
 
   function changeRange(next: string) {
@@ -169,7 +172,7 @@ export function useNewsFeed({ market, setMarket, status, setStatus, refreshToken
     const requestKey = keyOf(market)
     try {
       const items = await api.liveFeed(
-        range, feedLimit, market, query, 'all', keywordParam, view, client,
+        range, feedLimit, market, feedQuery, 'all', keywordParam, view, client,
       )
       const stamp = clockStamp()
       // Always refresh this view's own cache...
