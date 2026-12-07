@@ -12,6 +12,10 @@ interface Props {
 
 function ItemCard({ item }: { item: MorningItem }) {
   const direction = item.direction === 'up' ? 'good' : 'bad'
+  // The AI's overview, its key points, then the calls and stories it is based on.
+  const summary = item.reasons.find((r) => r.kind === 'ai')
+  const points = item.reasons.filter((r) => r.kind === 'ai_point')
+  const sources = item.reasons.filter((r) => r.kind !== 'ai' && r.kind !== 'ai_point')
   return (
     <article className="morning-card">
       <div className="morning-card-head">
@@ -28,15 +32,26 @@ function ItemCard({ item }: { item: MorningItem }) {
         <span>{item.brokerage_count} brokerage</span>
         <span>{item.news_count} news</span>
       </div>
-      <ul className="morning-reasons">
-        {item.reasons.map((reason, index) => (
-          <li key={`${item.id}-${index}`} className={reason.kind === 'ai' ? 'morning-ai-why' : undefined}>
-            {reason.url ? (
-              <a href={reason.url} target="_blank" rel="noreferrer">{reason.text}</a>
-            ) : reason.text}
-          </li>
-        ))}
-      </ul>
+      {summary && <p className="morning-summary">{summary.text}</p>}
+      {points.length > 0 && (
+        <ul className="morning-points">
+          {points.map((point, index) => <li key={`${item.id}-p${index}`}>{point.text}</li>)}
+        </ul>
+      )}
+      {sources.length > 0 && (
+        <>
+          <h4 className="morning-sources-title">Sources</h4>
+          <ul className="morning-reasons">
+            {sources.map((reason, index) => (
+              <li key={`${item.id}-${index}`}>
+                {reason.url ? (
+                  <a href={reason.url} target="_blank" rel="noreferrer">{reason.text}</a>
+                ) : reason.text}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </article>
   )
 }

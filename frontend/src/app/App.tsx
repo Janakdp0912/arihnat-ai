@@ -14,7 +14,7 @@ import NewsDetailModal from '../features/news/NewsDetailModal'
 import NewsSummaryModal from '../features/news/NewsSummaryModal'
 import KeywordPicker from '../features/news/KeywordPicker'
 import NewsAssistant from '../features/news/NewsAssistant'
-import StockNewsPicker from '../features/news/StockNewsPicker'
+import NewsSections from '../features/news/NewsSections'
 import { useNewsFeed } from '../features/news/useNewsFeed'
 import { useStoryModals } from '../features/news/useStoryModals'
 import MorningPanel from '../features/morning/MorningPanel'
@@ -168,21 +168,25 @@ export default function App() {
               />
               <NewsFeedPanel
                 toolbar={(
-                  <StockNewsPicker
-                    market={market}
-                    focus={news.focus}
+                  <NewsSections
+                    view={news.view}
+                    onViewChange={news.changeView}
+                    client={news.client}
                     limit={news.limit}
                     onLimitChange={news.setLimit}
-                    aiEnabled={Boolean(desk.status?.llm_enabled)}
+                    onListChange={news.listChanged}
+                    onGoToWatchlist={() => setTab('watchlist')}
                     notify={notify}
-                    // A recent window, so the fetched stories are inside it.
-                    onApply={(focus) => {
-                      news.setFocus(focus)
-                      if (news.range === 'today' || news.range === 'session') news.changeRange('7d')
-                    }}
-                    onClear={() => news.setFocus(null)}
                   />
                 )}
+                newestFirst={news.view !== 'generic'}
+                emptyText={
+                  news.view === 'tracked'
+                    ? 'No stories yet for your Watchlist stocks in this window. New coverage is fetched every few minutes; try a longer range.'
+                    : news.view === 'preferred'
+                      ? 'No stories yet for your preferred stocks in this window. Add stocks above, or try a longer range; new coverage arrives by itself.'
+                      : undefined
+                }
                 items={news.feed}
                 range={news.range}
                 loading={news.feedLoading}

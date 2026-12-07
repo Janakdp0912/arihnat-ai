@@ -152,13 +152,23 @@ def _ensure_sqlite_columns() -> None:
 
 def _ensure_postgres_columns() -> None:
     with engine.begin() as conn:
+        # ALTER TABLE takes an exclusive lock even when the column already
+        # exists, and while it waits for a long-running transaction every other
+        # query on the table queues behind it (a second process starting, e.g.
+        # a --reload or an overlapping deploy, froze the running app). So only
+        # alter tables that really miss a column, and never wait long for it.
+        conn.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+        present: dict[str, set[str]] = {}
+        for table, column in conn.exec_driver_sql(
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"
+        ):
+            present.setdefault(table, set()).add(column)
         for table, columns in _POSTGRES_TYPES.items():
-            exists = conn.exec_driver_sql(
-                "SELECT to_regclass(%s)", (f"public.{table}",)
-            ).scalar()
-            if not exists:
+            if table not in present:
                 continue
             for name, definition in columns.items():
+                if name in present[table]:
+                    continue
                 conn.exec_driver_sql(
                     f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {definition}"
                 )

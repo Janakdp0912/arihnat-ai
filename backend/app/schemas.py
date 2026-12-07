@@ -108,6 +108,8 @@ class NewsStoryOut(UTCModel):
 
     news: NewsOut
     summary: str
+    # 3-5 facts that make the story clear (empty when the AI is unavailable).
+    key_points: list[str] = []
     summary_source: str  # ai | article | pending
     stocks: list[NewsTickerOut] = []
     ai_pending: bool = False

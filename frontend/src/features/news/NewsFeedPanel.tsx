@@ -5,8 +5,12 @@ import { formatDate, timezoneLabel } from '../../shared/api'
 import SavedSessions from './SavedSessions'
 
 interface Props {
-  /** Shown under the view tabs on All stock news (the stock picker). */
+  /** The section switcher (Generic / Tracked / Preferred) and its controls. */
   toolbar?: ReactNode
+  /** Replaces the default 'no stories' advice (Tracked / Preferred sections). */
+  emptyText?: string
+  /** Tracked / Preferred: every window reads newest first. */
+  newestFirst?: boolean
   items: FeedItem[]
   range: string
   loading: boolean
@@ -35,7 +39,7 @@ const ranges = [
 ]
 
 export default function NewsFeedPanel({
-  toolbar, items, range, loading,
+  toolbar, emptyText, newestFirst = false, items, range, loading,
   live, marketOpen, marketLabel, market, lastUpdated, liveBusy,
   query, keywords,
   onQueryChange, onOpenKeywords, onRangeChange,
@@ -43,7 +47,7 @@ export default function NewsFeedPanel({
 }: Props) {
   const shown = items
   const rangeLabel = ranges.find((r) => r.value === range)?.label.toLowerCase() || range
-  const pastFirst = range === '1d' || range === '3d' || range === '7d'
+  const pastFirst = !newestFirst && (range === '1d' || range === '3d' || range === '7d')
   const closedText = marketLabel === 'All markets'
     ? 'All markets are closed'
     : `${marketLabel} market is closed`
@@ -65,7 +69,7 @@ export default function NewsFeedPanel({
             <p className={`live-note ${marketOpen ? 'live-on' : 'live-off'}`}>
               {marketOpen
                 ? `● Live stream · new stories appear here as they publish${lastUpdated ? ` · updated ${lastUpdated}` : ''}.`
-                : `◷ ${closedText} — live stream paused. Showing the last session's news; updates resume by themselves at the next open.`}
+                : `◷ ${closedText} — new stories still appear here by themselves (checked every few minutes)${lastUpdated ? ` · updated ${lastUpdated}` : ''}.`}
             </p>
           )}
         </div>
@@ -78,12 +82,8 @@ export default function NewsFeedPanel({
             <button
               className={`live-chip ${marketOpen ? 'live-on' : 'live-off'}`}
               onClick={onLiveRefresh}
-              disabled={!marketOpen || liveBusy}
-              title={
-                marketOpen
-                  ? `Refresh ${marketLabel} live news now (only this market is fetched)`
-                  : `${closedText} — live news is paused`
-              }
+              disabled={liveBusy || (!marketOpen && range === 'session')}
+              title={`Fetch the latest ${marketLabel} news now (it is also fetched by itself every minute or so)`}
             >
               <span className="live-dot" />
               {liveBusy
@@ -159,7 +159,7 @@ export default function NewsFeedPanel({
           <div className="empty-icon">◷</div>
           <h3>No stories in this window</h3>
           <p>
-            Try a longer range, clear the search, or check again when the market opens.
+            {emptyText || 'Try a longer range, clear the search, or check again when the market opens.'}
           </p>
         </div>
       ) : (

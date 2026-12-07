@@ -1,7 +1,7 @@
 import type {
   ResearchCompany, ResearchCompanyRow, ResearchLatest, ResearchReportDetail, ResearchStatus, RatingChanges,
   AnalysisStock, HistoryPeriod, MonitorState, OpeningRange, PriceHistory,
-  AssistantReply, AssistantTurn, NewsFocus, StockNewsResult, StockPick,
+  AssistantReply, AssistantTurn, NewsFocus, PreferredState, StockPick,
   BrokerageAgentSummary, BrokerageReport, FeedItem,
   LiveSessionCurrent, LiveSessionDetail,
   LiveSessionSnapshot, MorningRun,
@@ -42,21 +42,21 @@ export const api = {
     request<FeedItem[]>(`/api/feed?${params({ range, limit, market, q, event_type: eventType, keywords })}`),
   liveFeed: (
     range: string, limit: number, market: string, q = '', eventType = 'all',
-    keywords = '', focus = '',
+    keywords = '', view = 'generic', client = '',
   ) =>
     request<FeedItem[]>(
       `/api/feed/live?${params({
-        range, limit, market, q, event_type: eventType, keywords, focus,
+        range, limit, market, q, event_type: eventType, keywords, view, client,
       })}`,
       { method: 'POST' },
     ),
   /** SSE URL: the browser holds this open and receives pushed updates. */
   streamUrl: (
     range: string, limit: number, market: string, q = '', eventType = 'all',
-    keywords = '', focus = '',
+    keywords = '', view = 'generic', client = '',
   ) =>
     `/api/feed/stream?${params({
-      range, limit, market, q, event_type: eventType, keywords, focus,
+      range, limit, market, q, event_type: eventType, keywords, view, client,
     })}`,
   /** One chat turn with the News assistant; returns its reply and the new focus. */
   ask: (message: string, history: AssistantTurn[], focus: NewsFocus | null, market: string) =>
@@ -66,10 +66,13 @@ export const api = {
     }),
   newsStockSearch: (q: string) =>
     request<StockPick[]>(`/api/news/stocks/search?${params({ q })}`),
-  newsStocks: (stocks: StockPick[], market: string) =>
-    request<StockNewsResult>('/api/news/stocks', {
-      method: 'POST', body: JSON.stringify({ stocks, market }),
+  preferred: (client: string) => request<PreferredState>(`/api/news/preferred?${params({ client })}`),
+  preferredAdd: (client: string, stock: StockPick) =>
+    request<PreferredState>('/api/news/preferred', {
+      method: 'POST', body: JSON.stringify({ client, stock }),
     }),
+  preferredRemove: (client: string, id: number) =>
+    request<PreferredState>(`/api/news/preferred/${id}?${params({ client })}`, { method: 'DELETE' }),
   monitor: () => request<MonitorState>('/api/monitor'),
   monitorFollow: (stock: StockPick) =>
     request<MonitorState>('/api/monitor/stocks', { method: 'POST', body: JSON.stringify(stock) }),

@@ -100,6 +100,19 @@ def start_scheduler() -> BackgroundScheduler | None:
         max_instances=1,
         coalesce=True,
     )
+    # News for every section (Generic, Tracked, Preferred), caught as soon as
+    # it is published: each source is polled on its own clock (news_poller).
+    from .news_poller import TICK_SECONDS, poll_job
+
+    _scheduler.add_job(
+        job("news_poller", poll_job, quiet_when_idle=True),
+        trigger="interval",
+        seconds=TICK_SECONDS,
+        id="news_poller",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     # NSE's full equity list, refreshed before the India open.
     _scheduler.add_job(
         job("nse_master", refresh_nse_master),

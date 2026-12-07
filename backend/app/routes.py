@@ -38,8 +38,9 @@ from .db import SessionLocal, get_db
 from .llm import ai_available, ai_model_label
 from .news_assistant import ask as assistant_ask, search_stocks, stock_news
 from .news_assistant import filter_items, focus_feeds, parse_focus
+from . import news_poller, tracked_news
 from .outlook import company_outlook
-from .story_summary import summarise
+from .story_summary import summarise_full
 from .research.changes import rating_changes
 from .research.recent import describe, rating_label, recent_calls, target_move
 from .article_text import read_now as read_article_now
@@ -56,7 +57,6 @@ from .models import (
     BrokerageSource,
     MorningItem,
     MorningRun,
-    NewsAgentSummary,
     NewsItem,
     NewsSignal,
     NewsView,
@@ -106,7 +106,6 @@ from .schemas import (
 from .report_content import fetch_report_text
 from .smart_news_service import SmartNewsError, run_smart_news
 from .sources import (
-    live_feeds,
     preference_feeds,
     TRUSTED_INDIA_PUBLISHER_MARKERS,
 )
@@ -407,6 +406,24 @@ def _open_market_names() -> set[str]:
     return {name for name in ("INDIA", "US") if ctx[name.lower()]["open"]}
 
 
+def _section(db: Session, view: str, client: str, focus: str) -> tuple[dict | None, bool, bool]:
+    """Resolve a News section to (focus, empty, fetch_focus_feeds).
+
+    Generic news uses the optional ad-hoc focus. Tracked and Preferred use the
+    Watchlist / the browser's preferred stocks; with no stocks they are empty.
+    Their coverage is fetched by a scheduled job, not by every open stream.
+    """
+    view = (view or "generic").strip().lower()
+    if view not in tracked_news.VIEWS:
+        raise HTTPException(400, "view must be generic, tracked or preferred")
+    stock_view, spec = tracked_news.view_focus(db, view, client)
+    if stock_view:
+        if spec is not None:
+            spec = {**spec, "newest_first": True}  # these sections always read latest first
+        return spec, spec is None, False
+    return parse_focus(focus), False, True
+
+
 def _unified_feed(
     db: Session, range_value: str, limit: int, market: str, q: str,
     event_type: str, keywords: str = "",
@@ -416,6 +433,7 @@ def _unified_feed(
     key = feed_cache.make_key(
         range_value, limit, market.upper(), q.strip(), event_type, keywords, only_open,
         (focus or {}).get("companies"), (focus or {}).get("topics"), (focus or {}).get("publishers"),
+        bool((focus or {}).get("newest_first")),
     )
     hit = feed_cache.get(key)
     if hit is not None:
@@ -451,7 +469,7 @@ def _build_feed(
 
     cutoff = _range_cutoff(range_value, market)
     effective = func.coalesce(NewsItem.published_at, NewsItem.fetched_at)
-    newest_first = range_value in ("today", "session")
+    newest_first = range_value in ("today", "session") or bool((focus or {}).get("newest_first"))
     terms = _parse_keywords(keywords)
 
     stmt = select(NewsItem).where(effective >= cutoff, NewsItem.is_demo.is_(False))
@@ -482,9 +500,38 @@ def _build_feed(
         items = [item for item in items if not _is_nse_announcement(item)]
 
     ranked = _ordered_for_range(
-        [i for i in items if _matches(i, q, event_type, terms)], range_value
+        _drop_duplicate_titles([i for i in items if _matches(i, q, event_type, terms)]),
+        "today" if newest_first else range_value,
     )
     return _diversify_feed_sources(ranked, limit)
+
+
+_TITLE_TAIL = re.compile(r"\s+[-|–—]\s+[^-|–—]{2,60}$")
+
+
+def _title_key(title: str) -> str:
+    """'Infosys wins deal - Moneycontrol' and 'Infosys wins deal | ET' share one key."""
+    text = _TITLE_TAIL.sub("", title or "").casefold()
+    return " ".join(re.findall(r"[a-z0-9]+", text))
+
+
+def _drop_duplicate_titles(items: list[FeedItemOut]) -> list[FeedItemOut]:
+    """The same story reached through several searches or publishers appears once:
+    the copy linked to stocks wins, then the newest."""
+    best: dict[str, int] = {}
+    for index, item in enumerate(items):
+        key = _title_key(item.title)
+        if len(key) < 12:
+            continue
+        held = best.get(key)
+        if held is None:
+            best[key] = index
+            continue
+        current = items[held]
+        if (len(item.tickers), str(item.published_at or "")) > (len(current.tickers), str(current.published_at or "")):
+            best[key] = index
+    keep = set(best.values())
+    return [item for index, item in enumerate(items) if index in keep or len(_title_key(item.title)) < 12]
 
 
 def _diversify_feed_sources(items: list[FeedItemOut], limit: int) -> list[FeedItemOut]:
@@ -539,11 +586,16 @@ def unified_feed(
     event_type: str = Query("all"),
     keywords: str = Query(""),
     focus: str = Query("", max_length=4000),
+    view: str = Query("generic"),
+    client: str = Query("", max_length=64),
     db: Session = Depends(get_db),
 ):
-    """Stock news for the selected window."""
+    """Stock news for the selected window and News section."""
+    focus_spec, empty, _ = _section(db, view, client, focus)
+    if empty:
+        return []
     return _unified_feed(
-        db, range, limit, market, q, event_type, keywords, focus=parse_focus(focus),
+        db, range, limit, market, q, event_type, keywords, focus=focus_spec,
     )
 
 
@@ -557,6 +609,8 @@ async def live_feed(
     keywords: str = Query(""),
     preference: str = Query("", max_length=400),
     focus: str = Query("", max_length=4000),
+    view: str = Query("generic"),
+    client: str = Query("", max_length=64),
     db: Session = Depends(get_db),
 ):
     """Manual live refresh.
@@ -568,7 +622,9 @@ async def live_feed(
     if market not in ("ALL", "INDIA", "US"):
         raise HTTPException(400, "market must be ALL, INDIA or US")
 
-    focus_spec = parse_focus(focus)
+    focus_spec, empty, fetch_focus = _section(db, view, client, focus)
+    if empty:
+        return []
     ctx = market_context()
     market_open = (
         bool(ctx["india"]["open"] or ctx["us"]["open"]) if market == "ALL"
@@ -582,14 +638,15 @@ async def live_feed(
             "Market is closed. Live session news starts when India or the US opens.",
         )
 
-    if market_open:
-        tick = int(datetime.utcnow().timestamp() // LIVE_POLL_SECONDS)
-        feeds = live_feeds(market, tick)
-        feeds.extend(await preference_feeds(preference, market))
-        feeds.extend(focus_feeds(focus_spec, market))
-        inserted = await ingest_news(db, feeds)
-        # Label just these stories with the AI off the event loop; anything
-        # left over is picked up by the background labelling job.
+    # Poll every source of this market now (the poller also runs on its own
+    # every few seconds; this only skips the wait). New stories are labelled in
+    # the background and reach the page through the live stream.
+    await asyncio.to_thread(news_poller.poll, market, True)
+    extra = list(await preference_feeds(preference, market))
+    if fetch_focus and focus_spec:
+        extra.extend(focus_feeds(focus_spec, market))
+    if extra:
+        inserted = await ingest_news(db, extra)
         if inserted.get("inserted_ids"):
             await asyncio.to_thread(label_pending, inserted["inserted_ids"], 24)
 
@@ -662,6 +719,8 @@ async def feed_stream(
     keywords: str = Query(""),
     preference: str = Query("", max_length=400),
     focus: str = Query("", max_length=4000),
+    view: str = Query("generic"),
+    client: str = Query("", max_length=64),
     db: Session = Depends(get_db),
 ):
     """Server-sent event stream: push a new feed the moment stories land.
@@ -677,7 +736,15 @@ async def feed_stream(
         raise HTTPException(400, "market must be ALL, INDIA or US")
 
     session_only = range.strip().lower() == "session"
-    focus_spec = parse_focus(focus)
+    focus_spec, empty, fetch_focus = _section(db, view, client, focus)
+
+    def feed_now(only_open: bool) -> list[FeedItemOut]:
+        if empty:
+            return []
+        return _unified_feed(
+            db, range, limit, market, q, event_type, keywords,
+            only_open=only_open, focus=focus_spec,
+        )
 
     async def events():
         last_key: tuple[int, ...] | None = None
@@ -689,10 +756,7 @@ async def feed_stream(
         if not state["open"] and session_only:
             items = []
         else:
-            items = _unified_feed(
-                db, range, limit, market, q, event_type, keywords,
-                only_open=session_only, focus=focus_spec,
-            )
+            items = feed_now(session_only)
         last_key = _feed_key(items)
         yield _sse("feed", [i.model_dump(mode="json") for i in items])
 
@@ -705,23 +769,22 @@ async def feed_stream(
                 was_open = True
                 tick = int(datetime.utcnow().timestamp() // LIVE_POLL_SECONDS)
                 try:
-                    async with _live_ingest_lock:
-                        # Several tabs share one ingest per tick.
-                        key = f"{market}:{(focus_spec or {}).get('label', '')}"
-                        if _live_last_tick.get(key) != tick:
-                            feeds = live_feeds(market, tick)
-                            feeds.extend(await preference_feeds(preference, market))
-                            feeds.extend(focus_feeds(focus_spec, market))
+                    # The news poller fetches every source on the server; this
+                    # stream only adds an ad-hoc preference/focus search.
+                    focus_tag = (focus_spec or {}).get("label", "") if fetch_focus else ""
+                    key = f"{market}:{focus_tag}:{preference}"
+                    if (preference or (fetch_focus and focus_spec)) and _live_last_tick.get(key) != tick:
+                        async with _live_ingest_lock:
+                            feeds = list(await preference_feeds(preference, market))
+                            if fetch_focus and focus_spec:
+                                feeds.extend(focus_feeds(focus_spec, market))
                             result = await ingest_news(db, feeds)
                             if result.get("inserted_ids"):
                                 await asyncio.to_thread(
                                     label_pending, result["inserted_ids"], 24,
                                 )
                             _live_last_tick[key] = tick
-                    items = _unified_feed(
-                        db, range, limit, market, q, event_type, keywords,
-                        only_open=session_only, focus=focus_spec,
-                    )
+                    items = feed_now(session_only)
                     key = _feed_key(items)
                     if key != last_key:
                         last_key = key
@@ -749,10 +812,7 @@ async def feed_stream(
                         yield _sse("feed", [])
                 if not session_only:
                     # Historical windows keep showing stored news after hours.
-                    items = _unified_feed(
-                        db, range, limit, market, q, event_type, keywords,
-                        focus=focus_spec,
-                    )
+                    items = feed_now(False)
                     key = _feed_key(items)
                     if key != last_key:
                         last_key = key
@@ -1075,9 +1135,9 @@ def _story(item_id: int) -> NewsStoryOut | None:
             # summary is rewritten from the full text once it arrives.
             threading.Thread(target=read_article_now, args=(item.id,), daemon=True).start()
             status = "reading"
-        summary, source = summarise(db, item, stocks)
+        summary, points, source = summarise_full(db, item, stocks)
         return NewsStoryOut(
-            news=news, summary=summary, summary_source=source, stocks=news.tickers,
+            news=news, summary=summary, key_points=points, summary_source=source, stocks=news.tickers,
             ai_pending=item.ai_checked_at is None,
             article_url=item.article_url or "", article_status=status,
         )
@@ -1087,7 +1147,7 @@ def _story(item_id: int) -> NewsStoryOut | None:
 
 @router.get("/news/{item_id}/story", response_model=NewsStoryOut)
 async def news_story(item_id: int):
-    """Article view: source, a two-sentence AI summary and the stocks involved."""
+    """Article view: source, the AI summary with key points, and the stocks involved."""
     story = await asyncio.to_thread(_story, item_id)
     if story is None:
         raise HTTPException(404, "News item not found")
@@ -1137,43 +1197,39 @@ async def stock_outlook_for(body: StockAnalysisIn):
 
 @router.get("/news/{item_id}/summary", response_model=NewsSummaryOut)
 def news_summary(item_id: int, db: Session = Depends(get_db)):
-    """A short summary about the stock behind a story.
+    """The story's AI summary (overview + key points) and the stock behind it.
 
-    Uses stored signals only, so it returns instantly from the news card.
+    Written once per story by the AI and stored, so later opens are instant.
+    Falls back to the stored labels or the article's own words without the AI.
     """
     item = db.get(NewsItem, item_id)
     if not item:
         raise HTTPException(404, "News item not found")
 
-    # Prefer the AI-written summary produced by the background agent.
-    agent_row = db.execute(
-        select(NewsAgentSummary).where(NewsAgentSummary.news_item_id == item_id)
-    ).scalars().first()
-    if agent_row and agent_row.summary:
-        signals = news_with_signals(db, item)
+    # The AI summary (overview + key points), the same one the story view shows.
+    signals = news_with_signals(db, item)
+    stocks = [t.model_dump() for t in _news_out(item, db).tickers]
+    text, points, source = summarise_full(db, item, stocks)
+    if source == "ai":
         primary = signals[0] if signals else None
-        ticker = (agent_row.ticker or "").strip().upper()
-        exchange, symbol = "", ticker
-        if ":" in ticker:
-            exchange, symbol = ticker.split(":", 1)
+        ticker = db.execute(
+            select(Ticker).where(Ticker.symbol == primary["symbol"], Ticker.exchange == primary["exchange"])
+        ).scalars().first() if primary else None
         return NewsSummaryOut(
             news_id=item.id,
             headline=item.title,
             market=item.market,
-            symbol=symbol,
-            exchange=exchange,
-            company_name=(agent_row.key_points or [""])[0],
-            event_type="news",
-            direction={
-                "Bullish": "up", "Bearish": "down", "Neutral": "mixed",
-            }.get(agent_row.sentiment, "mixed"),
-            summary=agent_row.summary,
-            key_points=agent_row.key_points or [],
+            symbol=primary["symbol"] if primary else "",
+            exchange=primary["exchange"] if primary else "",
+            company_name=(ticker.company_name if ticker else primary["company_name"]) if primary else "",
+            event_type=primary["event_type"] if primary else "",
+            direction=primary["direction"] if primary else "",
+            summary=text,
+            key_points=points,
             impact=primary["impact"] if primary else "",
-            source="agent",
+            source="ai",
         )
 
-    signals = news_with_signals(db, item)
     if signals:
         primary = signals[0]
         ticker = db.execute(
@@ -1635,6 +1691,11 @@ def add_watchlist(payload: WatchlistIn, db: Session = Depends(get_db)):
     db.add(item)
     db.commit()
     db.refresh(item)
+    # Tracked News: look for this stock's coverage now instead of at the next job.
+    tracked_news.refresh_in_background([{
+        "name": item.company_name, "symbol": item.symbol.split(".")[0] if market == "INDIA" else item.symbol,
+        "exchange": exchange, "market": "US" if market == "US" else "INDIA",
+    }])
     return _watchlist_out(item)
 
 

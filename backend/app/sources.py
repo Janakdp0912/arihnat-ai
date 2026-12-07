@@ -11,13 +11,14 @@ import logging
 import re
 import threading
 import time
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import quote, urlparse
 
 import feedparser
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
 from .config import settings
 from .llm import complete_json
@@ -107,6 +108,19 @@ NEWS_FEEDS: list[Feed] = [
          gnews('(earnings OR guidance raised OR guidance cut) stocks when:7d', "US"), "news"),
     Feed("us_market_wrap", "US market wrap", "US",
          gnews('(Dow Jones OR S&P 500 OR Nasdaq OR "US stock market" OR Wall Street) today when:7d', "US"), "news"),
+    # ---------------- Publishers' own RSS (minutes fresher than Google News) ----------------
+    # Each publisher offers these feeds for syndication and its robots.txt allows them.
+    Feed("in_livemint_rss", "Livemint", "INDIA", "https://www.livemint.com/rss/markets", "news"),
+    Feed("in_et_markets_rss", "Economic Times - Markets", "INDIA",
+         "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms", "news"),
+    Feed("in_cnbctv18_rss", "CNBC TV18", "INDIA", "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml", "news"),
+    Feed("in_businessline_rss", "The Hindu BusinessLine", "INDIA",
+         "https://www.thehindubusinessline.com/markets/feeder/default.rss", "news"),
+    Feed("in_ndtv_profit_rss", "NDTV Profit", "INDIA", "https://feeds.feedburner.com/ndtvprofit-latest", "news"),
+    Feed("us_cnbc_rss", "CNBC", "US", "https://www.cnbc.com/id/100003114/device/rss/rss.html", "news"),
+    Feed("us_cnbc_markets_rss", "CNBC Markets", "US", "https://www.cnbc.com/id/20910258/device/rss/rss.html", "news"),
+    Feed("us_marketwatch_rss", "MarketWatch", "US", "https://feeds.content.dowjones.io/public/rss/mw_topstories", "news"),
+    Feed("us_investing_rss", "Investing.com", "US", "https://www.investing.com/rss/news_25.rss", "news"),
 ]
 
 # A browsing preference is translated into a constrained Google News search.
@@ -453,7 +467,9 @@ async def scrape_article(url: str, client: httpx.AsyncClient) -> str:
         resp = await client.get(url, timeout=8.0, follow_redirects=True)
         if resp.status_code >= 400 or not resp.text:
             return ""
-        soup = BeautifulSoup(resp.text, "html.parser")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)  # a few links serve XML
+            soup = BeautifulSoup(resp.text, "html.parser")
         # Remove noise.
         for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript", "iframe"]):
             tag.decompose()
@@ -467,19 +483,77 @@ async def scrape_article(url: str, client: httpx.AsyncClient) -> str:
         return ""
 
 
-async def fetch_feed(feed: Feed, client: httpx.AsyncClient, limit: int | None = None) -> list[dict]:
+#: Validators from the last answer of each feed URL, so an unchanged feed costs a 304.
+_validators: dict[str, dict[str, str]] = {}
+#: Hosts that answered "slow down" (429/503) rest until this time.
+_host_pause: dict[str, float] = {}
+HOST_PAUSE_SECONDS = 600
+_robots_client: httpx.Client | None = None
+_robots_client_lock = threading.Lock()
+
+
+def host_paused(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return _host_pause.get(host, 0) > time.time()
+
+
+def _scrape_allowed(url: str) -> bool:
+    """Publisher pages are read only where robots.txt allows it (cached per site)."""
+    global _robots_client
+    from .research.sources import robots_allows
+
+    with _robots_client_lock:
+        if _robots_client is None:
+            _robots_client = httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=8.0)
+    try:
+        return robots_allows(url, _robots_client)[0]
+    except Exception:  # noqa: BLE001 - cannot confirm permission: do not read
+        return False
+
+
+def _newest_first(entries: list) -> list:
+    """Search feeds (Google News) list by relevance; read the newest stories first."""
+    def stamp(entry):
+        parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+        return tuple(parsed[:6]) if parsed else (0,)
+    return sorted(entries, key=stamp, reverse=True)
+
+
+async def fetch_feed(
+    feed: Feed, client: httpx.AsyncClient, limit: int | None = None, is_known=None,
+) -> list[dict]:
+    """Read one feed. ``is_known(url)`` skips the page read for stories already stored."""
     limit = limit or settings.max_items_per_feed
     started = time.perf_counter()
+    host = (urlparse(feed.url).hostname or "").lower()
+    if host_paused(feed.url):
+        return []
+    headers = dict(_validators.get(feed.url, {}))
     try:
-        resp = await client.get(feed.url, timeout=15.0)
+        resp = await client.get(feed.url, timeout=15.0, headers=headers)
+        if resp.status_code == 304:
+            log.debug("Feed %s unchanged (304)", feed.key)
+            return []
+        if resp.status_code in (429, 503):
+            _host_pause[host] = time.time() + HOST_PAUSE_SECONDS
+            log.warning("Feed %s: %s asked us to slow down; pausing it for %d min",
+                        feed.key, host, HOST_PAUSE_SECONDS // 60)
+            return []
         resp.raise_for_status()
     except Exception as exc:  # network, 403, timeout - keep the pipeline alive
         log.warning("Feed %s failed after %.1fs: %s", feed.key, time.perf_counter() - started, exc)
         return []
+    validators = {}
+    if resp.headers.get("etag"):
+        validators["If-None-Match"] = resp.headers["etag"]
+    if resp.headers.get("last-modified"):
+        validators["If-Modified-Since"] = resp.headers["last-modified"]
+    if validators:
+        _validators[feed.url] = validators
 
     parsed = feedparser.parse(resp.text)
     entries = []
-    for entry in parsed.entries[:limit]:
+    for entry in _newest_first(parsed.entries)[:limit]:
         title = clean_text(entry.get("title"))
         if not title:
             continue
@@ -494,6 +568,10 @@ async def fetch_feed(feed: Feed, client: httpx.AsyncClient, limit: int | None = 
 
     async def full_body(link: str, body: str) -> str:
         if len(body) >= 300 or not link.startswith("http") or _is_aggregator(link):
+            return body
+        if is_known is not None and is_known(link):
+            return body  # already stored: its page was read the first time
+        if not await asyncio.to_thread(_scrape_allowed, link):
             return body
         async with slots:
             return await scrape_article(link, client) or body
@@ -534,7 +612,7 @@ def _clean_text(value):
     return value
 
 
-async def fetch_all(feeds: list[Feed], concurrency: int = 5) -> list[dict]:
+async def fetch_all(feeds: list[Feed], concurrency: int = 5, is_known=None) -> list[dict]:
     limits = {"nse_announcements": 30, "et_stocks": 20}
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/xml, text/xml, */*"},
@@ -544,7 +622,7 @@ async def fetch_all(feeds: list[Feed], concurrency: int = 5) -> list[dict]:
 
         async def bounded(feed: Feed) -> list[dict]:
             async with semaphore:
-                return await fetch_feed(feed, client, limits.get(feed.key))
+                return await fetch_feed(feed, client, limits.get(feed.key), is_known)
 
         results = await asyncio.gather(*(bounded(f) for f in feeds), return_exceptions=True)
     out: list[dict] = []

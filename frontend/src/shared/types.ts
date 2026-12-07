@@ -195,6 +195,8 @@ export interface ViewedNews extends FeedItem {
 export interface NewsStory {
   news: NewsItem
   summary: string
+  /** 3-5 facts that make the story clear (empty without the AI). */
+  key_points?: string[]
   summary_source: 'ai' | 'article' | 'pending'
   stocks: NewsTicker[]
   ai_pending: boolean
@@ -302,12 +304,15 @@ export interface StockPick {
   market: string
 }
 
-export interface StockNewsResult {
-  focus: NewsFocus
-  matched: number
-  notes: string[]
-  /** True while a fresh search is still running; new stories then arrive by themselves. */
-  pending?: boolean
+/** One stock in this browser's Preferred News list. */
+export interface PreferredStock extends StockPick {
+  id: number
+  created_at: string
+}
+
+export interface PreferredState {
+  stocks: PreferredStock[]
+  max: number
 }
 
 /** What the News tab is narrowed to, set by chatting with the assistant or the stock picker. */

@@ -13,6 +13,7 @@ from .db import SessionLocal, init_db
 from .monitor_api import router as monitor_router
 from .research.api import router as research_router
 from .routes import router
+from .tracked_news_api import router as preferred_router
 from .scheduler import start_scheduler, stop_scheduler
 
 import logging
@@ -100,6 +101,7 @@ async def log_requests(request: Request, call_next):
         request_id.reset(token)
 
 
+app.include_router(preferred_router, prefix="/api")  # before /news/{id}-style routes
 app.include_router(router)
 app.include_router(research_router, prefix="/api")
 app.include_router(monitor_router, prefix="/api")

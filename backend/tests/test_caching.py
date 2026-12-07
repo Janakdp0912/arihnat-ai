@@ -65,6 +65,7 @@ def test_google_news_links_are_never_fetched_for_article_text():
 
             class R:
                 status_code = 200
+                headers: dict = {}
                 text = ("<rss><channel><item><title>Tata Steel gains</title>"
                         "<link>https://news.google.com/rss/articles/CBMi123</link>"
                         "<description>short</description></item></channel></rss>")

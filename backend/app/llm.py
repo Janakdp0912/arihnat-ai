@@ -205,11 +205,14 @@ def complete_json(
             _record(model_id, message, parsed is not None)
             usage = getattr(message, "usage_metadata", None) or {}
             tokens_in, tokens_out = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+            # Thinking is billed as output; log it so its share can be measured.
+            thinking = int(((usage.get("output_token_details") or {}).get("reasoning")) or 0)
             cost = rt.estimate_cost(model_id, tokens_in, tokens_out) if (tokens_in or tokens_out) else 0.0
             took = time.perf_counter() - started
             detail = (
                 f"{caller} tier={tier} model={model_id.split(':', 1)[-1]} chars_in={size} "
-                f"tokens={tokens_in}→{tokens_out} cost=${cost:.5f} {took:.1f}s"
+                f"tokens={tokens_in}→{tokens_out}" + (f" (thinking {thinking})" if thinking else "")
+                + f" cost=${cost:.5f} {took:.1f}s"
                 + (f" images={len(images)}" if images else "")
             )
             if parsed is not None:

@@ -99,6 +99,11 @@ export default function NewsDetailModal({ story, loading, error, onClose, onAnal
                 <span className="source-badge">{SUMMARY_SOURCE[story.summary_source]}</span>
               </div>
               <p className="story-summary">{story.summary}</p>
+              {story.key_points && story.key_points.length > 0 && (
+                <ul className="story-points">
+                  {story.key_points.map((point) => <li key={point}>{point}</li>)}
+                </ul>
+              )}
               {ARTICLE_NOTE[story.article_status ?? ''] && (
                 <p className="muted story-article-note">{ARTICLE_NOTE[story.article_status ?? '']}</p>
               )}

@@ -130,6 +130,26 @@ class MonitoredStock(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class PreferredStock(Base):
+    """A stock one browser chose for its Preferred News section.
+
+    There is no login: ``client_id`` is a random id the browser creates once and
+    keeps in local storage, so each browser has its own list.
+    """
+
+    __tablename__ = "preferred_stocks"
+    __table_args__ = (UniqueConstraint("client_id", "key", name="uq_preferred_stock"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), index=True)
+    key: Mapped[str] = mapped_column(String(80))  # EXCHANGE:SYMBOL or the name
+    name: Mapped[str] = mapped_column(String(255))
+    symbol: Mapped[str] = mapped_column(String(24), default="")
+    exchange: Mapped[str] = mapped_column(String(12), default="")
+    market: Mapped[str] = mapped_column(String(8), default="INDIA")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class MonitorAlert(Base):
     """One story that appeared for one monitored stock (shown as a pop-up)."""
 

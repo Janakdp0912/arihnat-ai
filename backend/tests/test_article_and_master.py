@@ -1,4 +1,6 @@
-"""Article reading, the single-call summary, and the NSE equity list."""
+"""Article reading, AI-call savings (twin headlines, unchanged rankings) and the NSE equity list."""
+
+from datetime import datetime
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -6,8 +8,9 @@ from sqlalchemy.orm import sessionmaker
 
 from app import article_text, nse_master, tickers
 from app.db import Base
-from app.models import NewsAgentSummary, NewsItem, Ticker
-from app.pipeline import _store_summary
+from app import pipeline
+from app.models import NewsItem, NewsSignal, Ticker
+from app.pipeline import _reuse_twin_labels
 from app.research import models as _research_models  # noqa: F401 - registers research tables
 
 
@@ -68,52 +71,61 @@ def test_blocked_page_keeps_snippet(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# One AI call: labels + summary
+# Saving AI calls: duplicate headlines and unchanged rankings
 # --------------------------------------------------------------------------- #
-def _item(db, title="Tata Steel posts record profit"):
-    item = NewsItem(source_key="t", source_name="T", url="https://e.com/a", title=title, market="INDIA",
-                    content_hash=title)
+def _item(db, title="Tata Steel posts record quarterly profit on strong demand", url="https://e.com/a",
+          market="INDIA"):
+    item = NewsItem(source_key="t", source_name="T", url=url, title=title, market=market,
+                    content_hash=url)
     db.add(item)
     db.commit()
     return item
 
 
-def test_labeller_summary_is_stored_and_replaced(db, monkeypatch):
-    monkeypatch.setattr("app.pipeline.ai_model_label", lambda: "test-model")
-    item = _item(db)
+def test_twin_headline_reuses_labels(db):
     steel = db.execute(select(Ticker)).scalars().first()
-    _store_summary(db, item, {"summary": "First. Second."}, [steel], {"direction": "up"})
+    first = _item(db, "Tata Steel posts record quarterly profit on strong demand - Moneycontrol")
+    db.add(NewsSignal(news_item_id=first.id, ticker_id=steel.id, event_type="earnings", direction="up",
+                      materiality="high", confidence=0.0, reasoning="Record profit.", source_kind="llm"))
+    first.ai_checked_at = datetime.utcnow()
     db.commit()
-    _store_summary(db, item, {"summary": "Rewritten. From the article."}, [steel], {"direction": "down"})
-    db.commit()
-    rows = db.execute(select(NewsAgentSummary)).scalars().all()
-    assert len(rows) == 1
-    assert rows[0].summary == "Rewritten. From the article."
-    assert rows[0].sentiment == "Bearish"
-    assert rows[0].ticker == "NSE:TATASTEEL"
+    twin = _item(db, "Tata Steel posts record quarterly profit on strong demand - Livemint", "https://e.com/b")
+    other = _item(db, "Tata Steel announces new plant in Odisha for steel output", "https://e.com/c")
+    counts, remaining = _reuse_twin_labels(db, [twin, other])
+    assert counts == {"items": 1, "signals": 1}
+    assert [i.id for i in remaining] == [other.id]
+    copied = db.execute(select(NewsSignal).where(NewsSignal.news_item_id == twin.id)).scalars().all()
+    assert len(copied) == 1 and copied[0].direction == "up" and twin.ai_checked_at is not None
 
 
-def test_summary_stored_meanwhile_does_not_break_the_batch(db):
-    """Another session stores a summary during the AI call; the labeller updates it."""
-    item = _item(db)
+def test_twin_in_other_market_is_not_reused(db):
+    first = _item(db, "Markets rally as inflation cools across major economies")
+    first.ai_checked_at = datetime.utcnow()
+    db.commit()
+    twin = _item(db, "Markets rally as inflation cools across major economies", "https://e.com/b", "US")
+    counts, remaining = _reuse_twin_labels(db, [twin])
+    assert counts["items"] == 0 and remaining == [twin]
+
+
+def test_unchanged_ranking_input_skips_the_ai(db, monkeypatch):
     steel = db.execute(select(Ticker)).scalars().first()
-    other = sessionmaker(bind=db.get_bind())()
-    other.add(NewsAgentSummary(news_item_id=item.id, summary="From the story page.", sentiment="Neutral",
-                               ticker="UNKNOWN", key_points=[], model="m"))
-    other.commit()
-    other.close()
-    _store_summary(db, item, {"summary": "Labeller. Summary."}, [steel], {"direction": "up"})
-    db.commit()
-    rows = db.execute(select(NewsAgentSummary)).scalars().all()
-    db.refresh(rows[0])
-    assert len(rows) == 1 and rows[0].summary == "Labeller. Summary." and rows[0].sentiment == "Bullish"
-
-
-def test_empty_summary_is_not_stored(db):
     item = _item(db)
-    _store_summary(db, item, {"summary": ""}, [], {"direction": "neutral"})
+    db.add(NewsSignal(news_item_id=item.id, ticker_id=steel.id, event_type="earnings", direction="up",
+                      materiality="high", confidence=0.0, reasoning="Record profit.", source_kind="llm"))
     db.commit()
-    assert db.execute(select(NewsAgentSummary)).scalars().first() is None
+    calls = []
+
+    def fake_rank(payload):
+        calls.append(payload)
+        return [{"symbol": "NSE:TATASTEEL", "direction": "up", "impact": "high", "reason": "Profit."}]
+
+    monkeypatch.setattr(pipeline, "ai_available", lambda: True)
+    monkeypatch.setattr(pipeline, "_llm_rankings", fake_rank)
+    monkeypatch.setattr(pipeline, "_last_rank_input", "")
+    pipeline.build_rankings(db)
+    assert len(calls) == 1
+    assert pipeline.build_rankings(db)["source_kind"] == "unchanged"
+    assert len(calls) == 1
 
 
 # --------------------------------------------------------------------------- #

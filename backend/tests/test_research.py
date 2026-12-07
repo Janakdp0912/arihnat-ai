@@ -195,7 +195,9 @@ def test_recent_calls_feed_home_and_morning(db, monkeypatch):
     def fake_ai(system, user, max_tokens):
         seen["payload"] = user
         return {"items": [{"symbol": "NSE:TATASTEEL", "direction": "up", "impact": "medium",
-                           "why": "Broker calls", "evidence": [f"b{newer.id}"]}]}
+                           "summary": "Two brokers back Tata Steel. One trimmed its target slightly.",
+                           "key_points": ["• Motilal Oswal: Buy, target cut to ₹186", "", "Only two brokers"],
+                           "evidence": [f"b{newer.id}"]}]}
 
     monkeypatch.setattr(morning, "ai_available", lambda: True)
     monkeypatch.setattr(morning, "complete_json", fake_ai)
@@ -205,3 +207,8 @@ def test_recent_calls_feed_home_and_morning(db, monkeypatch):
     item = db.execute(__import__("sqlalchemy").select(morning.MorningItem)).scalars().one()
     assert item.brokerage_count == 2
     assert any("target ₹186" in r["text"] for r in item.reasons)
+    # The overview first, then its key points (cleaned), then the sources.
+    assert item.reasons[0] == {"text": "Two brokers back Tata Steel. One trimmed its target slightly.",
+                               "kind": "ai", "url": ""}
+    assert [r["text"] for r in item.reasons if r["kind"] == "ai_point"] == [
+        "Motilal Oswal: Buy, target cut to ₹186", "Only two brokers"]

@@ -76,6 +76,7 @@ export default function NewsSummaryModal({ summary, loading, onClose, onOpenFull
               <p>{summary.summary}</p>
             </section>
 
+            {summary.key_points.length > 0 && (
             <section className="summary-points">
               <h3>Key points</h3>
               <ul>
@@ -84,6 +85,7 @@ export default function NewsSummaryModal({ summary, loading, onClose, onOpenFull
                 ))}
               </ul>
             </section>
+            )}
 
             <div className="modal-footer">
               <button
