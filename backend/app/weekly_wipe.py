@@ -28,10 +28,12 @@ from .feed_cache import invalidates
 from .market_session import IST
 from .models import (LiveSessionSnapshot, MonitorAlert, MorningItem, MorningRun, NewsAgentSummary,
                      NewsItem, NewsSignal, NewsView, Ranking, WipedStory)
+from .research.documents import DATA_DIR
 
 log = logging.getLogger(__name__)
 
-BACKUP_DIR = Path(__file__).resolve().parents[1] / "data" / "backups"
+#: Next to the research files, so on a server it is on the same volume (/data).
+BACKUP_DIR = DATA_DIR.parent / "backups"
 BACKUPS_KEPT = 8
 #: How long a deleted story is remembered, so the feeds cannot bring it back.
 REMEMBER_DAYS = 30
