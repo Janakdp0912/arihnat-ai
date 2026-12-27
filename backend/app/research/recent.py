@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from ..brokers import ALLOWED_NAMES
 from .consolidate import _broker_key, _when
 from .models import ResearchCall, ResearchReport
 
@@ -29,6 +30,7 @@ def recent_calls(db: Session, days: int = 7, limit: int = 200) -> list[ResearchC
             ResearchCall.call_type == "research",
             ResearchCall.symbol != "",
             ResearchReport.status == "read",
+            ResearchReport.broker.in_(ALLOWED_NAMES),
             ResearchReport.discovered_at >= since - timedelta(days=30),
         )
     ).scalars().unique().all()

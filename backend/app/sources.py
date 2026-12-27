@@ -5,6 +5,7 @@ behind the same fetch_feed() interface later.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -13,7 +14,7 @@ import threading
 import time
 import warnings
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlparse
 
 import feedparser
@@ -122,6 +123,64 @@ NEWS_FEEDS: list[Feed] = [
     Feed("us_marketwatch_rss", "MarketWatch", "US", "https://feeds.content.dowjones.io/public/rss/mw_topstories", "news"),
     Feed("us_investing_rss", "Investing.com", "US", "https://www.investing.com/rss/news_25.rss", "news"),
 ]
+
+# The exchanges' own RSS feeds: company filings, straight from NSE and BSE.
+_NSE_RSS = "https://nsearchives.nseindia.com/content/RSS/"
+EXCHANGE_FEEDS: list[Feed] = [
+    Feed("nse_announcements", "NSE announcements", "INDIA", _NSE_RSS + "Online_announcements.xml", "news"),
+    Feed("nse_results", "NSE financial results", "INDIA", _NSE_RSS + "Financial_Results.xml", "news"),
+    Feed("nse_board_meetings", "NSE board meetings", "INDIA", _NSE_RSS + "Board_Meetings.xml", "news"),
+    Feed("nse_corporate_actions", "NSE corporate actions", "INDIA", _NSE_RSS + "Corporate_action.xml", "news"),
+    Feed("bse_announcements", "BSE announcements", "INDIA",
+         "https://www.bseindia.com/data/xml/announcements.xml", "news"),
+]
+_EXCHANGE_KEYS = {feed.key for feed in EXCHANGE_FEEDS}
+EXCHANGE_LIMIT = 100  # read the whole feed: a missed filing does not come back
+
+
+def exchanges_only() -> bool:
+    return settings.news_sources.strip().lower() != "all"
+
+
+if exchanges_only():
+    NEWS_FEEDS = EXCHANGE_FEEDS
+
+
+def _is_exchange(feed: Feed) -> bool:
+    return feed.key.split("_live")[0] in _EXCHANGE_KEYS
+
+
+def _exchange_item(feed: Feed, entry: dict, company: str, link: str, detail: str) -> dict:
+    """One filing as a story. Exchange items are titled with the company name only,
+    and some share a generic link or repeat per scrip code."""
+    company = re.sub(r"\s*\(\d+\)$|\s+-\s+Ex-Date:.*$", "", company).strip()
+    company = company.removesuffix("-$").strip()  # BSE's marker on some scrip names
+    ex_date = re.search(r"Ex-Date:\s*[\w-]+", str(entry.get("title") or ""))
+    subject = detail.split("|")[0].strip()
+    subject = re.sub(r"^.*?has informed the Exchange (?:regarding|about)\s+", "", subject)
+    if feed.key == "nse_corporate_actions":
+        purpose = re.search(r"PURPOSE:\s*([^|]+)", detail)
+        subject = " ".join(filter(None, [purpose.group(1).strip() if purpose else "",
+                                         f"({ex_date.group(0)})" if ex_date else ""]))
+    elif feed.key == "nse_results":
+        period = re.search(r"PERIOD ENDED:\s*([\w-]+)", detail)
+        subject = "Financial results filed" + (f" for period ended {period.group(1)}" if period else "")
+    subject = subject.strip(" .") or "Corporate announcement"
+    # Filing links are unique documents; listing-page links are not.
+    if not link.lower().endswith((".pdf", ".xml", ".zip")):
+        link = f"{link}#{hashlib.sha1(f'{company}|{detail}'.encode()).hexdigest()[:16]}"
+    published = None
+    try:  # both exchanges give India time, e.g. 27-Dec-2026 21:05:36
+        stamp = datetime.strptime(str(entry.get("published") or "").strip()[:20], "%d-%b-%Y %H:%M:%S")
+        published = stamp - timedelta(hours=5, minutes=30)
+    except ValueError:
+        published = _published(entry)
+    return {
+        "feed_key": feed.key, "feed_name": feed.name, "feed_kind": feed.kind, "market": feed.market,
+        "title": f"{company}: {subject}"[:300], "url": link, "body": detail,
+        "source": feed.name, "published_at": published,
+    }
+
 
 # A browsing preference is translated into a constrained Google News search.
 # The model may choose only from these public publisher domains; it never gets
@@ -233,7 +292,7 @@ async def preference_spec(preference: str, market: str) -> dict:
 async def preference_feeds(preference: str, market: str) -> list[Feed]:
     """Build safe, publisher-scoped search feeds from the user's preference."""
     text = (preference or "").strip()[:400]
-    if not text:
+    if not text or exchanges_only():
         return []
     selected_markets = ["INDIA", "US"] if market.upper() == "ALL" else [market.upper()]
     feeds: list[Feed] = []
@@ -301,15 +360,10 @@ PREFERRED_BROKERS: list[dict] = [
     {"key": "jpmorgan", "name": "JP Morgan", "market": "US", "website": "https://markets.jpmorgan.com/"},
     {"key": "goldman", "name": "Goldman Sachs", "market": "US", "website": "https://www.goldmansachs.com/"},
     {"key": "morgan", "name": "Morgan Stanley", "market": "US", "website": "https://www.morganstanley.com/"},
-    {"key": "ubs", "name": "UBS", "market": "US", "website": "https://www.ubs.com/"},
     {"key": "jefferies", "name": "Jefferies", "market": "US", "website": "https://www.jefferies.com/"},
-    {"key": "clsa", "name": "CLSA", "market": "US", "website": "https://www.clsa.com/"},
-    {"key": "nomura", "name": "Nomura", "market": "US", "website": "https://www.nomura.com/"},
     {"key": "icici", "name": "ICICI Securities", "market": "INDIA", "website": "https://www.icicisecurities.com/"},
     {"key": "kotak", "name": "Kotak Securities", "market": "INDIA", "website": "https://www.kotaksecurities.com/"},
-    {"key": "nuvama", "name": "Nuvama", "market": "INDIA", "website": "https://www.nuvama.com/"},
     {"key": "axis", "name": "Axis Securities", "market": "INDIA", "website": "https://www.axissecurities.in/"},
-    {"key": "antique", "name": "Antique Stock Broking", "market": "INDIA", "website": "https://www.antiquelimited.com/"},
 ]
 
 
@@ -336,11 +390,8 @@ def _preferred_feeds(rotation: int | None = None) -> list[Feed]:
 
 PREFERRED_BROKERAGE_FEEDS = _preferred_feeds()
 
-# Keep a couple of broader roundups in addition to the 14 preferred sites.
-EXTRA_BROKERAGE_FEEDS = [
-    f for f in BROKERAGE_FEEDS if f.key in ("br_foreign_in", "br_other_us")
-]
-BROKERAGE_FEEDS = PREFERRED_BROKERAGE_FEEDS + EXTRA_BROKERAGE_FEEDS
+# Only the brokers on the user's list are searched: no market-wide roundups.
+BROKERAGE_FEEDS = PREFERRED_BROKERAGE_FEEDS
 
 ALL_FEEDS = NEWS_FEEDS + BROKERAGE_FEEDS
 
@@ -388,7 +439,7 @@ def generation_feeds(rotation: int, force_india: bool = False) -> list[Feed]:
 
 def generation_brokerage_feeds(rotation: int) -> list[Feed]:
     """Priority-1 sites plus foreign-broker roundups for one Generate click."""
-    return _preferred_feeds(rotation) + list(EXTRA_BROKERAGE_FEEDS)
+    return _preferred_feeds(rotation)
 
 
 def live_feeds(market: str, tick: int) -> list[Feed]:
@@ -488,6 +539,7 @@ _validators: dict[str, dict[str, str]] = {}
 #: Hosts that answered "slow down" (429/503) rest until this time.
 _host_pause: dict[str, float] = {}
 HOST_PAUSE_SECONDS = 600
+EXCHANGE_PAUSE_SECONDS = 120
 _robots_client: httpx.Client | None = None
 _robots_client_lock = threading.Lock()
 
@@ -534,10 +586,12 @@ async def fetch_feed(
         if resp.status_code == 304:
             log.debug("Feed %s unchanged (304)", feed.key)
             return []
-        if resp.status_code in (429, 503):
-            _host_pause[host] = time.time() + HOST_PAUSE_SECONDS
+        # The exchanges refuse with 403 when unhappy; back off briefly, not for long.
+        exchange = _is_exchange(feed)
+        if resp.status_code in (429, 503) or (exchange and resp.status_code == 403):
+            _host_pause[host] = time.time() + (EXCHANGE_PAUSE_SECONDS if exchange else HOST_PAUSE_SECONDS)
             log.warning("Feed %s: %s asked us to slow down; pausing it for %d min",
-                        feed.key, host, HOST_PAUSE_SECONDS // 60)
+                        feed.key, host, (EXCHANGE_PAUSE_SECONDS if exchange else HOST_PAUSE_SECONDS) // 60)
             return []
         resp.raise_for_status()
     except Exception as exc:  # network, 403, timeout - keep the pipeline alive
@@ -559,6 +613,9 @@ async def fetch_feed(
             continue
         link = (entry.get("link") or "").strip()
         entries.append((entry, title, link, clean_text(entry.get("summary") or entry.get("description"))))
+
+    if _is_exchange(feed):  # filing links are PDFs/XML: nothing to scrape
+        return [_exchange_item(feed, entry, title, link, body) for entry, title, link, body in entries]
 
     # If the RSS body is thin, read the publisher's page so there is enough text
     # to classify the story. Aggregator links (Google News) are never fetched:
@@ -622,7 +679,8 @@ async def fetch_all(feeds: list[Feed], concurrency: int = 5, is_known=None) -> l
 
         async def bounded(feed: Feed) -> list[dict]:
             async with semaphore:
-                return await fetch_feed(feed, client, limits.get(feed.key), is_known)
+                limit = EXCHANGE_LIMIT if _is_exchange(feed) else limits.get(feed.key)
+                return await fetch_feed(feed, client, limit, is_known)
 
         results = await asyncio.gather(*(bounded(f) for f in feeds), return_exceptions=True)
     out: list[dict] = []
@@ -635,7 +693,9 @@ async def fetch_all(feeds: list[Feed], concurrency: int = 5, is_known=None) -> l
             out.extend(_clean_text(result))
             if not result:
                 empty.append(feed.key)
-    log.info(
+    level = logging.DEBUG if all(_is_exchange(f) for f in feeds) else logging.INFO  # every few seconds
+    log.log(
+        level,
         "Fetched %d feeds → %d items; empty or failed: %s",
         len(feeds), len(out), ", ".join(empty[:12]) + (" …" if len(empty) > 12 else "") if empty else "none",
     )

@@ -96,7 +96,7 @@ def purge_market(
         NewsItem.is_demo.is_(False),
         _effective_time() < cutoff,
     )
-    ids = list(db.execute(stmt).scalars().all())
+    ids = list(db.execute(stmt.execution_options(all_news=True)).scalars().all())
     counts = {"market": market, "news": len(ids), "signals": 0, "views": 0, "summaries": 0}
     if not ids:
         return counts
@@ -182,6 +182,7 @@ def prune_references(db: Session) -> dict[str, int]:
         alive.update(
             int(value) for value in db.execute(
                 select(NewsItem.id).where(NewsItem.id.in_(chunk))
+                .execution_options(all_news=True)
             ).scalars().all()
         )
 

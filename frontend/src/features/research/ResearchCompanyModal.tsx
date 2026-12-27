@@ -96,7 +96,7 @@ export default function ResearchCompanyModal({ symbol, onClose, onOpenReport }: 
 
             <div className="rr-company-grid">
               <section className="rr-panel">
-                <h4>1 · Market price <span className="muted">(delayed, Yahoo Finance)</span></h4>
+                <h4>1 · Market price <span className="muted">(Angel One)</span></h4>
                 <strong className="rr-big">{inr(company.market.price)}</strong>
                 <span className={tone(company.market.change_percent)}>
                   {company.market.change !== null ? `${company.market.change > 0 ? '+' : ''}${company.market.change.toFixed(2)} ` : ''}

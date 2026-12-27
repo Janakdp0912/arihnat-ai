@@ -36,30 +36,16 @@ ROBOTS_TTL = 6 * 3600
 HOST_DELAY_SECONDS = 1.5
 MAX_REDIRECTS = 3
 
-#: Indian brokers whose public research we may read. `domain` matches the
-#: host and its subdomains (e.g. arihantresearch.arihantcapital.com).
+#: Brokers on the user's list (app/brokers.py) with an Indian website whose
+#: public research we may read. `domain` matches the host and its subdomains.
+#: Morgan Stanley, JPMorgan, Goldman Sachs and Jefferies publish to their own
+#: clients only, so their calls come from news coverage.
 BROKERS: list[dict] = [
-    {"key": "arihant", "name": "Arihant Capital", "domain": "arihantcapital.com"},
     {"key": "hdfcsec", "name": "HDFC Securities", "domain": "hdfcsec.com"},
     {"key": "icicisec", "name": "ICICI Securities", "domain": "icicidirect.com"},
     {"key": "motilal", "name": "Motilal Oswal", "domain": "motilaloswal.com"},
-    {"key": "sharekhan", "name": "Sharekhan", "domain": "sharekhan.com"},
-    {"key": "geojit", "name": "Geojit", "domain": "geojit.com"},
     {"key": "kotak", "name": "Kotak Securities", "domain": "kotaksecurities.com"},
-    {"key": "nuvama", "name": "Nuvama", "domain": "nuvama.com"},
     {"key": "axis", "name": "Axis Securities", "domain": "axisdirect.in"},
-    {"key": "anandrathi", "name": "Anand Rathi", "domain": "anandrathi.com"},
-    {"key": "religare", "name": "Religare Broking", "domain": "religareonline.com"},
-    {"key": "choice", "name": "Choice Broking", "domain": "choiceindia.com"},
-    {"key": "plindia", "name": "Prabhudas Lilladher", "domain": "plindia.com"},
-    {"key": "spark", "name": "Spark Capital", "domain": "sparkcapital.in"},
-    {"key": "smifs", "name": "SMIFS", "domain": "smifs.com"},
-    {"key": "emkay", "name": "Emkay Global", "domain": "emkayglobal.com"},
-    {"key": "nirmalbang", "name": "Nirmal Bang", "domain": "nirmalbang.com"},
-    {"key": "bobcaps", "name": "BOB Capital Markets", "domain": "bobcaps.in"},
-    {"key": "dolat", "name": "Dolat Capital", "domain": "dolatcapital.com"},
-    {"key": "lkp", "name": "LKP Securities", "domain": "lkpsec.com"},
-    {"key": "ventura", "name": "Ventura Securities", "domain": "ventura1.com"},
 ]
 
 # Brokers' own public research pages, read as a second discovery route (no
@@ -67,11 +53,8 @@ BROKERS: list[dict] = [
 # leaves out regulatory documents. Checked by hand: robots.txt allows them and
 # the links are in the page itself (pages that load lists by script are left out).
 LISTINGS: list[dict] = [
-    {"broker": "plindia", "url": "https://www.plindia.com/", "pdf": r"/ResReport/"},
-    {"broker": "ventura", "url": "https://www.ventura1.com/Research/Research.aspx",
-     "pdf": r"calltracking\.ventura1\.com/TechnicalCalls/quaterly/"},
-    {"broker": "smifs", "url": "https://smifs.com/",
-     "pdf": r"smifs\.com/uploads/(?!Commodity|Currency)"},
+    {"broker": "axis", "url": "https://simplehai.axisdirect.in/research/reports/fundamental",
+     "pdf": r"/insights/reports/downloadReport/file/"},
 ]
 
 _robots: dict[str, tuple[float, object]] = {}

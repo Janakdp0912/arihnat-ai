@@ -78,7 +78,7 @@ export default function MoversPanel({ movers, market, sourceKind, watchlist }: P
                 <th>Lean</th>
                 <th>Confidence</th>
                 <th>Impact</th>
-                <th>Catalysts</th>
+                <th title="News stories about this stock in the 14 days before ranking">News</th>
                 <th></th>
                 <th></th>
               </tr>
@@ -100,7 +100,13 @@ export default function MoversPanel({ movers, market, sourceKind, watchlist }: P
                     <td className="center">
                       <ImpactChip impact={m.impact} compact />
                     </td>
-                    <td className="center">{m.signal_count} <span className="muted">/ {m.source_count} src</span></td>
+                    <td
+                      className="center news-count"
+                      title="The same announcement filed on NSE and BSE counts twice"
+                    >
+                      <div>{m.signal_count} {m.signal_count === 1 ? 'story' : 'stories'}</div>
+                      <div className="muted">from {m.source_count} {m.source_count === 1 ? 'feed' : 'feeds'}</div>
+                    </td>
                     <td className="center">
                       <button
                         type="button"

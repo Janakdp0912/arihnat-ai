@@ -1,7 +1,7 @@
 """Broker track record: did the targets come true?
 
 Every research call with a target is followed from its report date using daily
-closes (Yahoo Finance, split/dividend adjusted). The rules are fixed and simple,
+closes (Angel One). The rules are fixed and simple,
 and no AI is involved:
 
 * base price: the price stated in the report, else the first close after the
@@ -23,9 +23,10 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from ..brokers import ALLOWED_NAMES
 from ..logging_setup import logged
 from ..analytics import yahoo_symbol
-from ..price_history import _download
+from ..price_history import _series
 from .consolidate import _when
 from .models import ResearchCall, ResearchCallOutcome, ResearchReport
 
@@ -45,6 +46,7 @@ def _tracked_calls(db: Session) -> list[ResearchCall]:
             ResearchCall.target_price.is_not(None),
             ResearchCall.symbol != "",
             ResearchReport.status == "read",
+            ResearchReport.broker.in_(ALLOWED_NAMES),
         )
     ).scalars().unique().all()
 
@@ -105,7 +107,7 @@ def update_outcomes(db: Session) -> dict:
     stats = {"tracked": len(calls), "checked": 0, "hit": 0, "missed": 0, "open": 0, "no_data": 0}
     today = datetime.utcnow().date()
     for (symbol, exchange), group in todo.items():
-        series = _download(yahoo_symbol(symbol, exchange), "2y", "1d")
+        series, _source = _series(yahoo_symbol(symbol, exchange), "2y", "1d")
         for call in group:
             base_date = _when(call).date().isoformat()
             if series:
@@ -113,7 +115,7 @@ def update_outcomes(db: Session) -> dict:
                 result = evaluate(call.target_price, None, base_date, call.price_in_report,
                                   dates, closes, today, call.rating or "")
             else:
-                result = {"status": "no_data", "note": "No price history from Yahoo Finance."}
+                result = {"status": "no_data", "note": "No price history available."}
             row = existing.get(call.id)
             if row is None:
                 row = ResearchCallOutcome(call_id=call.id, target=call.target_price)
@@ -164,7 +166,7 @@ def scorecard(db: Session) -> dict:
         "method": (
             "A target counts as hit when a daily close reaches it within 12 months of the report. "
             "Base price is the price stated in the report, else the first close after it. "
-            "Closes are from Yahoo Finance (adjusted for splits and dividends). Hit rates appear "
+            "Closes are from Angel One (NSE/BSE), not adjusted for dividends. Hit rates appear "
             f"only after {MIN_RESOLVED} calls are resolved (hit or missed)."
         ),
     }

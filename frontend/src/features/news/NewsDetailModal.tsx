@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { NewsStory, NewsTicker } from '../../shared/types'
+import AiWait from './AiWait'
+import ForecastCard from './ForecastCard'
 import ImpactChip from '../../shared/ImpactChip'
 import { formatDate } from '../../shared/api'
 
@@ -25,7 +27,10 @@ const SUMMARY_SOURCE: Record<NewsStory['summary_source'], string> = {
 
 // What the summary was written from, in plain words.
 const ARTICLE_NOTE: Record<string, string> = {
-  reading: 'Reading the full article… the summary will update in a moment.',
+  reading: 'Reading the source document… the summary will update in a moment.',
+  filing: 'Written from the exchange filing document.',
+  scanned: 'The filing is a scanned image that could not be read; written from the headline.',
+  filing_fail: 'The filing document could not be read; written from the headline.',
   ok: 'Written from the full article.',
   snippet: "Written from the article's preview; the full page could not be read.",
   blocked: "The publisher's site does not allow automated reading; written from the preview.",
@@ -34,7 +39,7 @@ const ARTICLE_NOTE: Record<string, string> = {
 }
 
 // The article view in the News tab: where the story is from, what it says,
-// and which stocks it concerns. Price analysis lives in the Analysis tab.
+// which stocks it concerns and the forecast for each. Charts live in the Analysis tab.
 export default function NewsDetailModal({ story, loading, error, onClose, onAnalyse }: Props) {
   const closeButton = useRef<HTMLButtonElement>(null)
 
@@ -71,7 +76,10 @@ export default function NewsDetailModal({ story, loading, error, onClose, onAnal
         {error ? (
           <div className="notice" role="alert">Could not load this story: {error}</div>
         ) : loading || !story || !news ? (
-          <div className="empty">Reading the story…</div>
+          <AiWait
+            title="AI is reading this story…"
+            detail="Please wait a few seconds. The summary and price view will appear here."
+          />
         ) : (
           <>
             <div className="modal-head">
@@ -119,7 +127,7 @@ export default function NewsDetailModal({ story, loading, error, onClose, onAnal
                 </p>
               ) : (
                 <ul className="story-stocks">
-                  {story.stocks.map((stock) => {
+                  {story.stocks.map((stock, index) => {
                     const sentiment = SENTIMENT[stock.direction] ?? { label: 'Neutral', className: '' }
                     return (
                       <li key={`${stock.exchange}:${stock.symbol}`}>
@@ -137,6 +145,15 @@ export default function NewsDetailModal({ story, loading, error, onClose, onAnal
                           </div>
                         </div>
                         {stock.reasoning && <p className="story-stock-why">{stock.reasoning}</p>}
+                        {/* Wait for the filing or article, so the forecast is made from the full text. */}
+                        {story.article_status !== 'reading' && !story.ai_pending ? (
+                          <ForecastCard key={`${news.id}:${stock.symbol}`} newsId={news.id} stock={stock} auto={index === 0} />
+                        ) : index === 0 && (
+                          <AiWait
+                            title="AI is analyzing this news…"
+                            detail="Please wait. It is reading the full document first."
+                          />
+                        )}
                       </li>
                     )
                   })}

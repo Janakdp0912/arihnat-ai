@@ -47,7 +47,7 @@ export function SourceBadge({ call }: { call: Pick<ResearchCall, 'kind' | 'has_p
     : <span className="rr-badge rr-badge-news" title="The broker's report is not public; this call comes from news coverage">Reported in news</span>
 }
 
-/** Market price zone: delayed Yahoo data, clearly separate from opinions. */
+/** Market price zone: Angel One data, clearly separate from opinions. */
 export function MarketZone({ market }: { market: ResearchMarket }) {
   return (
     <div className="rr-zone rr-zone-market">

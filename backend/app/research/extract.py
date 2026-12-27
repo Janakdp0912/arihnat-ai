@@ -20,6 +20,7 @@ from ..analytics import resolve_equity
 from ..llm import ai_model_label, complete_json
 from ..models import Ticker
 from .models import ResearchCall, ResearchReport
+from ..brokers import allowed_broker, mentions_allowed
 from .sources import BROKERS
 
 log = logging.getLogger(__name__)
@@ -127,6 +128,13 @@ def canonical_broker(name: str) -> str:
     return name.strip()
 
 
+def _not_listed(report) -> int:
+    report.calls.clear()
+    report.read_at = datetime.utcnow()
+    report.status, report.status_note = "no_calls", "Broker is not on your list."
+    return 0
+
+
 def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip().casefold()
 
@@ -178,6 +186,28 @@ def _lines(value, limit: int, width: int = 220) -> list[str]:
     return [str(v).strip()[:width] for v in value if str(v).strip()][:limit]
 
 
+def _plain_name(name: str) -> str:
+    """'Global Health Ltd (Medanta)' -> 'global health'."""
+    text = re.sub(r"\([^)]*\)", " ", name or "").casefold().replace("&", " and ")
+    text = re.sub(r"\b(limited|ltd)\b\.?", " ", text)
+    return " ".join(re.findall(r"[a-z0-9]+", text))
+
+
+def _from_table(db: Session, company: str) -> Ticker | None:
+    """The one Indian stock whose symbol, name or alias is exactly this."""
+    wanted = _plain_name(company)
+    if not wanted:
+        return None
+    nicknames = [company.strip(), *re.findall(r"\(([^)]+)\)", company)]
+    symbols = {n.strip().upper() for n in nicknames}
+    found = {}
+    for row in db.execute(select(Ticker).where(Ticker.market == "INDIA")).scalars():
+        names = {_plain_name(row.company_name), *(_plain_name(a) for a in row.aliases or [])}
+        if row.symbol in symbols or wanted in names:
+            found.setdefault(row.symbol, row)  # NSE and BSE listings of one symbol
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
 def resolve_stock(db: Session, company: str, symbol_hint: str) -> tuple[str, str, str]:
     """(symbol, exchange, company name) confirmed by our table or Yahoo; "" if not."""
     hint = re.sub(r"[^A-Z0-9&-]", "", (symbol_hint or "").upper())
@@ -187,6 +217,9 @@ def resolve_stock(db: Session, company: str, symbol_hint: str) -> tuple[str, str
         ).scalars().first()
         if row:
             return row.symbol, row.exchange, row.company_name
+    row = _from_table(db, company)
+    if row:
+        return row.symbol, row.exchange, row.company_name
     equity = resolve_equity(company, "INDIA")
     # Yahoo sometimes matches a fund ("Groww" -> a Groww gold ETF): not a company.
     if equity and _FUND.search(equity.get("name") or ""):
@@ -274,6 +307,11 @@ def read_report(db: Session, report: ResearchReport) -> int:
     Raises RuntimeError when the AI gives no usable answer (retried later).
     """
     text = report.text or ""
+    # Only the user's brokers: do not spend an AI call on anyone else's report.
+    if (report.broker and not allowed_broker(report.broker)) or (
+        not report.broker and not mentions_allowed(f"{report.title}\n{text}")
+    ):
+        return _not_listed(report)
     payload = {
         "kind": "PDF report text" if report.kind == "pdf" else "news headline and summary",
         "broker_hint": report.broker,
@@ -289,6 +327,8 @@ def read_report(db: Session, report: ResearchReport) -> int:
     if not report.broker:
         broker = str(response.get("broker") or "").strip()[:160]
         report.broker = canonical_broker(broker) if broker and proven(text, broker) else ""
+    if report.broker and not allowed_broker(report.broker):
+        return _not_listed(report)
     if report.kind == "news" and not report.broker:
         # A call nobody can attribute to a broker is not a brokerage call.
         report.calls.clear()

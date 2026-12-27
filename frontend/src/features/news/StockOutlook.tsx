@@ -31,7 +31,7 @@ function money(price: number, exchange: string): string {
 
 // AI call on where a stock is more likely to head next, built from a fresh
 // news search plus stored stories. Every reason cites numbered sources, and
-// price levels come from Yahoo data, never from the AI.
+// price levels come from market data, never from the AI.
 export default function StockOutlook({ load: fetchOutlook, loadKey, compactTitle }: Props) {
   const anchor = loadKey.replace(/[^a-zA-Z0-9]/g, '-')
   const [data, setData] = useState<Outlook | null>(null)
@@ -151,7 +151,7 @@ export default function StockOutlook({ load: fetchOutlook, loadKey, compactTitle
 
       <p className="browse-preference-note">
         AI judgement from public news headlines and summaries{data?.model ? ` (${data.model})` : ''}, plus
-        Yahoo Finance daily closes. Price levels are real past prices the AI chose to highlight, not
+        Angel One daily closes (NSE/BSE). Price levels are real past prices the AI chose to highlight, not
         targets. Not a forecast or investment advice.
       </p>
     </section>

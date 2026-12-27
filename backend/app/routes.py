@@ -21,6 +21,7 @@ from .agent_jobs import (
     cost_summary as agent_cost_summary,
     list_jobs as list_agent_jobs,
 )
+from .brokers import allowed_broker
 from .brokerage_agent_service import (
     BrokerageAgentError,
     get_cached_summary as get_cached_brokerage_summary,
@@ -41,9 +42,11 @@ from .news_assistant import filter_items, focus_feeds, parse_focus
 from . import news_poller, tracked_news
 from .outlook import company_outlook
 from .story_summary import summarise_full
+from . import prediction
 from .research.changes import rating_changes
 from .research.recent import describe, rating_label, recent_calls, target_move
 from .article_text import read_now as read_article_now
+from .filings import is_filing
 from .firecrawl_client import available as article_search_available
 from . import feed_cache
 from .intraday import opening_range
@@ -106,6 +109,7 @@ from .schemas import (
 from .report_content import fetch_report_text
 from .smart_news_service import SmartNewsError, run_smart_news
 from .sources import (
+    exchanges_only,
     preference_feeds,
     TRUSTED_INDIA_PUBLISHER_MARKERS,
 )
@@ -364,8 +368,9 @@ def _is_nse_announcement(item: FeedItemOut) -> bool:
 
 
 def _includes_nse(range_value: str) -> bool:
-    """Exchange filings appear only in Live session."""
-    return range_value == "session"
+    """With exchange-only news, filings are the news and show in every window.
+    Mixed with publishers, they appear only in Live session."""
+    return exchanges_only() or range_value == "session"
 
 
 def _nse_importance(item: FeedItemOut) -> int:
@@ -438,8 +443,12 @@ def _unified_feed(
     hit = feed_cache.get(key)
     if hit is not None:
         return hit
-    items = _build_feed(db, range_value, limit, market, q, event_type, keywords, only_open, focus)
-    feed_cache.put(key, items)
+    with feed_cache.building(key):
+        hit = feed_cache.get(key)  # built while this request waited
+        if hit is not None:
+            return hit
+        items = _build_feed(db, range_value, limit, market, q, event_type, keywords, only_open, focus)
+        feed_cache.put(key, items)
     return items
 
 
@@ -453,8 +462,7 @@ def _build_feed(
     Brokerage reports live only in the brokerage section (/brokerage/reports)
     and the Brokerage desk panel, never mixed into the stock news feed.
     Today and Live session are ranked newest first. 24 hours, 3 days and 7 days
-    read forward in time: the list opens at the oldest story in the window and
-    ends at the latest. Selected category keywords are OR-matched against each item.
+    read forward in time and always end at the latest story. Selected category keywords are OR-matched against each item.
     """
     # ``limit=0`` means "no cap": Today and Live session show every stored story
     # in their window. A hard ceiling keeps a single request bounded.
@@ -475,17 +483,17 @@ def _build_feed(
     stmt = select(NewsItem).where(effective >= cutoff, NewsItem.is_demo.is_(False))
     if market.upper() != "ALL":
         stmt = stmt.where(NewsItem.market == market.upper())
-    # Past-first windows need the earliest stories, so flip the query direction
-    # before applying the fetch limit.
-    stmt = stmt.order_by(effective.desc() if newest_first else effective.asc())
-    multiplier = 10 if (q.strip() or event_type != "all" or terms) else 5
+    # Every window keeps its newest stories when it has more than fit; 24h/3d/7d
+    # only change the reading order. A search or filter looks at the whole window.
+    filtering = bool(q.strip() or event_type != "all" or terms)
+    stmt = stmt.order_by(effective.desc())
     if focus:
         # Read a wide pool, keep only stories about the focus (one cheap text
         # pass), and build cards only for those.
         rows = db.execute(stmt.limit(4000)).scalars().all()
         news_rows = filter_items(db, list(rows), focus)
     else:
-        news_rows = list(db.execute(stmt.limit(limit * multiplier)).scalars().all())
+        news_rows = list(db.execute(stmt.limit(4000 if filtering else limit * 5)).scalars().all())
     # Consider the whole fetched pool before applying publisher diversity. A
     # smaller pre-slice can let one prolific feed (especially exchange filings)
     # crowd out other publishers before the diversity pass gets a chance.
@@ -499,11 +507,10 @@ def _build_feed(
         # Exchange filings are read in Live session.
         items = [item for item in items if not _is_nse_announcement(item)]
 
-    ranked = _ordered_for_range(
-        _drop_duplicate_titles([i for i in items if _matches(i, q, event_type, terms)]),
-        "today" if newest_first else range_value,
+    newest = _sort_feed(_drop_duplicate_titles([i for i in items if _matches(i, q, event_type, terms)]))
+    return _ordered_for_range(
+        _diversify_feed_sources(newest, limit), "today" if newest_first else range_value,
     )
-    return _diversify_feed_sources(ranked, limit)
 
 
 _TITLE_TAIL = re.compile(r"\s+[-|–—]\s+[^-|–—]{2,60}$")
@@ -1130,7 +1137,7 @@ def _story(item_id: int) -> NewsStoryOut | None:
         news = _news_out(item, db)
         stocks = [t.model_dump() for t in news.tickers]
         status = item.article_status or ""
-        if item.article_checked_at is None and article_search_available():
+        if item.article_checked_at is None and (is_filing(item) or article_search_available()):
             # First open: read the publisher's article in the background; the
             # summary is rewritten from the full text once it arrives.
             threading.Thread(target=read_article_now, args=(item.id,), daemon=True).start()
@@ -1143,6 +1150,17 @@ def _story(item_id: int) -> NewsStoryOut | None:
         )
     finally:
         db.close()
+
+
+@router.post("/forecast/{news_id}")
+async def price_forecast(news_id: int, symbol: str = Query(..., max_length=24),
+                         exchange: str = Query("NSE", max_length=20)):
+    """The prediction agent's forecast for one stock in one story (made once, then stored)."""
+    symbol, exchange = _clean_symbol(symbol, exchange)
+    result = await asyncio.to_thread(prediction.forecast, news_id, symbol, exchange)
+    if result["status"] == "missing":
+        raise HTTPException(404, result["note"])
+    return result
 
 
 @router.get("/news/{item_id}/story", response_model=NewsStoryOut)
@@ -1167,7 +1185,7 @@ def _clean_symbol(symbol: str, exchange: str) -> tuple[str, str]:
 
 @router.get("/stocks/history", response_model=PriceHistoryOut)
 async def stock_history(symbol: str, exchange: str = "", period: str = "1y"):
-    """Closing prices for the Analysis tab chart (Yahoo Finance)."""
+    """Closing prices for the Analysis tab chart (Angel One)."""
     symbol, exchange = _clean_symbol(symbol, exchange)
     if period not in PERIODS:
         raise HTTPException(400, f"period must be one of {', '.join(PERIODS)}")
@@ -1176,7 +1194,7 @@ async def stock_history(symbol: str, exchange: str = "", period: str = "1y"):
 
 @router.get("/stocks/opening-range", response_model=OpeningRangeOut)
 async def stock_opening_range(symbol: str, exchange: str = ""):
-    """First-15-minute high/low and past-session statistics (Yahoo 5-minute bars)."""
+    """First-15-minute high/low and past-session statistics (Angel One 5-minute bars)."""
     symbol, exchange = _clean_symbol(symbol, exchange)
     return await asyncio.to_thread(opening_range, symbol, exchange)
 
@@ -1360,6 +1378,45 @@ async def news_ask(body: AssistantAskIn):
         raise HTTPException(502, str(exc)) from exc
 
 
+_LEGAL_WORDS = {"ltd", "limited", "the"}
+
+
+def _company_key(name: str) -> str:
+    """'Sirca Paints India Ltd' and 'Sirca Paints India Limited' share one key."""
+    words = re.findall(r"[a-z0-9]+", (name or "").casefold().replace("&", " and "))
+    return " ".join(w for w in words if w not in _LEGAL_WORDS)
+
+
+def _story_stocks(item: NewsItem) -> set[str]:
+    """Every way to tell which companies a story is about: its stock tags, and
+    the company an exchange filing names first (known before the AI reads it)."""
+    keys: set[str] = set()
+    for signal in item.signals:
+        keys.add(f"id:{signal.ticker_id}")
+        keys.add(_company_key(signal.ticker.company_name))
+    if (item.source_key or "").startswith(("nse_", "bse_")) and ":" in item.title:
+        keys.add(_company_key(item.title.split(":", 1)[0]))
+    keys.discard("")
+    return keys
+
+
+def _focus_headlines(rows: list[NewsItem], count: int = 3) -> list[NewsItem]:
+    """The newest stories, at most one per company and never the same title twice."""
+    picked: list[NewsItem] = []
+    stocks: set[str] = set()
+    titles: set[str] = set()
+    for item in rows:
+        keys, title = _story_stocks(item), _title_key(item.title)
+        if keys & stocks or (title and title in titles):
+            continue
+        picked.append(item)
+        stocks |= keys
+        titles.add(title)
+        if len(picked) == count:
+            break
+    return picked
+
+
 @router.get("/summary", response_model=SummaryOut)
 def summary(db: Session = Depends(get_db)):
     now = datetime.utcnow()
@@ -1370,9 +1427,9 @@ def summary(db: Session = Depends(get_db)):
     news_7d = db.execute(
         select(func.count()).select_from(NewsItem).where(effective >= now - timedelta(days=7))
     ).scalar() or 0
-    headlines = db.execute(
-        select(NewsItem).order_by(effective.desc()).limit(3)
-    ).scalars().all()
+    headlines = _focus_headlines(db.execute(
+        select(NewsItem).where(NewsItem.is_demo.is_(False)).order_by(effective.desc()).limit(200)
+    ).scalars().all())
     # Brokerage numbers come from the Reports pipeline (calls read from reports).
     calls = recent_calls(db, days=7)
     changes = rating_changes(db, days=7)
@@ -1663,6 +1720,8 @@ def add_watchlist(payload: WatchlistIn, db: Session = Depends(get_db)):
     symbol = payload.symbol.strip().upper()
     if not symbol:
         raise HTTPException(400, "symbol is required")
+    if not re.fullmatch(r"[A-Z0-9.&^=_-]{1,30}", symbol):
+        raise HTTPException(400, "That is not a valid stock symbol")
     existing = db.execute(
         select(WatchlistItem).where(WatchlistItem.symbol == symbol)
     ).scalars().first()
@@ -1713,7 +1772,8 @@ def remove_watchlist(item_id: int, db: Session = Depends(get_db)):
 def watchlist_quotes(db: Session = Depends(get_db)):
     """Live movement for every priority company.
 
-    Prices are refreshed from Yahoo at most every 30 seconds. India and US
+    Prices are refreshed at most every 30 seconds (Angel One for NSE/BSE when
+    configured). India and US
     labels follow their own sessions; other world listings are marked global.
     """
     items = list(db.execute(
@@ -1749,15 +1809,20 @@ def watchlist_quotes(db: Session = Depends(get_db)):
             market_open=market_open,
             market_label=market_label,
             available=bool(quote),
-            note="" if quote else "Quote unavailable from Yahoo right now.",
+            note="" if quote else (
+                "Quote unavailable from Angel One right now." if item.market == "INDIA"
+                else "No price: Angel One covers NSE and BSE only."
+            ),
             as_of=quote.get("as_of"),
+            source=quote.get("source") or "",
         ))
     return out
 
 
 @router.get("/brokerage/sources", response_model=list[SourceOut])
 def brokerage_sources(db: Session = Depends(get_db)):
-    return list(db.execute(select(BrokerageSource).order_by(BrokerageSource.name)).scalars().all())
+    rows = db.execute(select(BrokerageSource).order_by(BrokerageSource.name)).scalars().all()
+    return [row for row in rows if allowed_broker(row.name.removesuffix(" (priority)"))]
 
 
 @router.post("/jobs/run")

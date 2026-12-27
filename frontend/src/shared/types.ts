@@ -49,6 +49,25 @@ export interface NewsTicker {
   impact: Impact
 }
 
+export interface Forecast {
+  status: 'ok' | 'pending' | 'no_ai' | 'no_price' | 'missing'
+  note: string
+  sentiment: 'positive' | 'negative' | 'neutral'
+  direction: 'up' | 'down' | 'unclear'
+  horizon_days: number
+  chance: number | null
+  low: number | null
+  high: number | null
+  impact: string
+  factors: { effect?: 'up' | 'down' | ''; text: string }[]
+  risk: string
+  history: { samples: number; up_share: number; median_move: number }
+  base_price: number
+  made_at: string
+  outcome_pct: number | null
+  record: { scored: number; right: number }
+}
+
 export interface NewsItem {
   id: number
   title: string
@@ -256,6 +275,7 @@ export interface WatchlistQuote extends WatchlistItem {
   available: boolean
   note: string
   as_of: string | null
+  source?: string
 }
 
 export interface WatchlistSearch {
@@ -388,7 +408,7 @@ export interface PriceLevel {
   why?: string
 }
 
-export type HistoryPeriod = '1m' | '6m' | '1y' | '5y' | 'max'
+export type HistoryPeriod = '1d' | '1m' | '6m' | '1y' | '5y' | 'max'
 
 export interface PriceHistory {
   available: boolean
@@ -406,6 +426,9 @@ export interface PriceHistory {
   low: number | null
   as_of: string | null
   note: string
+  previous_close?: number | null
+  source?: string
+  live?: boolean
 }
 
 export interface OpeningRange {

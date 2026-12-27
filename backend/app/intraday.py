@@ -21,7 +21,9 @@ from datetime import datetime, time as dtime, timedelta
 from threading import Lock
 from zoneinfo import ZoneInfo
 
+from . import angelone
 from .analytics import yahoo_symbol
+from .quotes import yahoo_prices_allowed
 from .logging_setup import logged
 from .price_history import currency_for
 
@@ -177,7 +179,7 @@ def compute(bars: list[tuple], open_at: dtime, close_at: dtime, zone_label: str)
 # Yahoo fetch
 # --------------------------------------------------------------------------- #
 @logged()
-def _download_bars(ticker: str, zone: ZoneInfo) -> list[tuple] | None:
+def _download_yahoo_bars(ticker: str, zone: ZoneInfo) -> list[tuple] | None:
     with _lock:
         hit = _cache.get(ticker)
         if hit and time.time() - hit[0] < CACHE_SECONDS:
@@ -223,6 +225,24 @@ def _download_bars(ticker: str, zone: ZoneInfo) -> list[tuple] | None:
     return bars
 
 
+def _download_bars(ticker: str, zone: ZoneInfo) -> tuple[list[tuple] | None, str]:
+    """(5-minute bars, source): Angel One for NSE/BSE, otherwise Yahoo."""
+    key = f"angel:{ticker}"
+    with _lock:
+        hit = _cache.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1], angelone.SOURCE
+    rows = angelone.candles(ticker, "FIVE_MINUTE", 60)
+    if rows:
+        bars = [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+        with _lock:
+            _cache[key] = (time.time(), bars)
+        return bars, angelone.SOURCE
+    if not yahoo_prices_allowed():
+        return None, angelone.SOURCE
+    return _download_yahoo_bars(ticker, zone), "Yahoo Finance"
+
+
 @logged()
 def opening_range(symbol: str, exchange: str) -> dict:
     """Opening range and past-session odds for one stock, from Yahoo 5-minute bars."""
@@ -239,9 +259,12 @@ def opening_range(symbol: str, exchange: str) -> dict:
     if not spec:
         return out
     zone, open_at, close_at, label = spec
-    bars = _download_bars(yahoo_symbol(symbol, exchange), zone)
+    bars, source = _download_bars(yahoo_symbol(symbol, exchange), zone)
     if not bars:
-        out["note"] = "Intraday prices are unavailable from Yahoo Finance right now."
+        out["note"] = (
+            "No intraday prices: Angel One covers NSE and BSE only."
+            if exchange not in ("NSE", "BSE") else "Intraday prices are unavailable right now."
+        )
         return out
     result = compute(bars, open_at, close_at, label)
     if not result:
@@ -250,7 +273,7 @@ def opening_range(symbol: str, exchange: str) -> dict:
     out.update(result)
     out["available"] = True
     out["note"] = (
-        "Calculated from Yahoo Finance 5-minute bars (about the last 60 days, can lag). "
+        f"Calculated from {source} 5-minute bars (about the last 60 days, can lag). "
         "Past statistics only: not a prediction and not investment advice."
     )
     return out

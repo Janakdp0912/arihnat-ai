@@ -37,10 +37,10 @@ def test_market_context_fallback_mode_when_closed():
 
 
 def test_preferred_brokers_are_priority_one():
-    assert len(PREFERRED_BROKERS) == 14
+    assert len(PREFERRED_BROKERS) == 9
     feeds = generation_brokerage_feeds(3)
     priority = [f for f in feeds if f.priority == 1]
-    assert len(priority) >= 14
+    assert len(priority) >= 9
     assert any(f.market == "US" for f in priority)
 
 

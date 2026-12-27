@@ -14,7 +14,7 @@ const POSITION: Record<string, string> = {
 }
 
 // The first-15-minute high and low of the latest session, and how one fixed
-// rule did over the past sessions. Plain numbers from Yahoo 5-minute bars:
+// rule did over the past sessions. Plain numbers from Angel One 5-minute bars:
 // past statistics, not a prediction or advice.
 export default function OpeningRangeCard({ stock }: { stock: AnalysisStock }) {
   const [data, setData] = useState<OpeningRange | null>(null)

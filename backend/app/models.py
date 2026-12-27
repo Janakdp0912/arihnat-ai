@@ -57,6 +57,8 @@ class NewsItem(Base):
     article_url: Mapped[str] = mapped_column(Text, default="")
     article_status: Mapped[str] = mapped_column(String(12), default="")  # ok|snippet|blocked|not_found|failed
     article_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    # Text of an exchange filing's PDF/XML (see filings.py).
+    filing_text: Mapped[str] = mapped_column(Text, default="", nullable=True)
 
     signals: Mapped[list["NewsSignal"]] = relationship(back_populates="news_item", cascade="all, delete-orphan")
 
@@ -413,3 +415,40 @@ class AgentJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class PriceForecast(Base):
+    """One AI price forecast for a story and stock, kept to be scored later.
+
+    No foreign key to the story: clearing old news must not erase the record.
+    """
+
+    __tablename__ = "price_forecasts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    news_item_id: Mapped[int] = mapped_column(Integer, index=True)
+    symbol: Mapped[str] = mapped_column(String(20))
+    exchange: Mapped[str] = mapped_column(String(20))
+    headline: Mapped[str] = mapped_column(Text, default="")
+    direction: Mapped[str] = mapped_column(String(10))
+    horizon_days: Mapped[int] = mapped_column(Integer)
+    base_price: Mapped[float] = mapped_column(Float)
+    base_date: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD (IST)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    made_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    outcome_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    __table_args__ = (UniqueConstraint("news_item_id", "symbol", "exchange", name="uq_forecast_story_stock"),)
+
+
+class WipedStory(Base):
+    """A story removed by the weekly wipe, so the feeds cannot bring it back."""
+
+    __tablename__ = "wiped_stories"
+
+    content_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    wiped_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+# Registers the exchange-only read filter for NewsItem.
+from . import news_scope  # noqa: E402,F401

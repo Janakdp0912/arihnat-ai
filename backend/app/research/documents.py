@@ -22,6 +22,7 @@ from ..firecrawl_client import search as firecrawl_search
 from ..models import BrokerageReport, BrokerageSource
 from .models import ResearchReport, ResearchSource
 from .parallel import map_parallel
+from ..brokers import mentions_allowed
 from .sources import BROKERS, LISTINGS, FetchRefused, broker_for_url, fetch_pdf, fetch_public, firecrawl_key
 
 log = logging.getLogger(__name__)
@@ -140,12 +141,16 @@ def discover_pdfs(db: Session, max_new: int, window: str = "qdr:w") -> dict:
     return stats
 
 
+#: A PDF file name, also when the site adds a type after it (Axis: x.pdf/type/fundamental).
+PDF_PATH = re.compile(r"\.pdf(/type/\w+)?$", re.I)
+
+
 def _pdf_links(html: str, base: str) -> list[tuple[str, str]]:
     """(url, link text) for every PDF link in a page."""
     out = []
     for match in re.finditer(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', html, re.I | re.S):
         url = urljoin(base, match.group(1).strip())
-        if url.lower().split("?")[0].endswith(".pdf"):
+        if PDF_PATH.search(url.split("?")[0]):
             text = re.sub(r"<[^>]+>|\s+", " ", match.group(2)).strip()
             out.append((url, text))
     return out
@@ -158,7 +163,8 @@ def _listing_title(link_text: str, url: str) -> str:
     """The link's words, or the file name when the link only says 'Read report'."""
     if link_text and len(link_text) >= 8 and not GENERIC_LINK.match(link_text):
         return link_text
-    name = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
+    path = re.sub(r"/type/\w+$", "", urlsplit(url).path)
+    name = unquote(path.rsplit("/", 1)[-1]).replace("+", " ")
     name = re.sub(r"\.pdf$", "", name, flags=re.I)
     name = re.sub(r"^\d{6,}_", "", name)  # Ventura prefixes an upload id
     return re.sub(r"[_\s]+", " ", name).strip() or "Research report"
@@ -239,6 +245,8 @@ def import_news_calls(db: Session, days: int = 14, limit: int = 80) -> dict:
             continue
         known.add(k)
         text = f"{report.title}\n{report.summary or ''}".strip()
+        if not mentions_allowed(text):
+            continue
         db.add(ResearchReport(
             kind="news", broker="", title=report.title[:300], source_url=report.url, url_key=k,
             text=text[:4000], published_at=report.published_at or report.fetched_at,

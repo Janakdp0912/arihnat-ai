@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, or_
 
 from ..logging_setup import logged, summarise
+from ..brokers import ALLOWED_NAMES
 from ..db import SessionLocal
 from ..llm import USAGE, ai_available
+from ..pipeline import ingest_brokerage
 from .consolidate import build_view, mark_duplicate_calls
 from .documents import (
     discover_listings, discover_pdfs, download_and_read, import_news_calls, ocr_report, reread_long_report,
@@ -182,6 +185,13 @@ def run_research(
         stats["listings"] = listed
         log.info("Research stage listings: %s", summarise(stats["listings"]))
         set_stage("Importing calls from the news")
+        # Bank calls (Goldman, Jefferies, ...) exist only in news: collect them first,
+        # so the daily run does not depend on someone running the pipeline by hand.
+        try:
+            stats["brokerage_news"] = asyncio.run(ingest_brokerage(db))
+        except Exception as exc:  # noqa: BLE001 - a feed outage must not stop the run
+            db.rollback()
+            errors.append(f"Brokerage news: {type(exc).__name__}")
         stats["news_import"] = import_news_calls(db)
         log.info("Research stage news_import: %s", summarise(stats["news_import"]))
 
@@ -315,15 +325,19 @@ def catch_up() -> None:
 
 
 def counts(db) -> dict:
+    """Status figures, for the listed brokers only (and reports not yet attributed)."""
+    listed = or_(ResearchReport.broker.in_(ALLOWED_NAMES), ResearchReport.broker == "")
     return {
-        "reports": db.scalar(select(func.count()).select_from(ResearchReport)) or 0,
+        "reports": db.scalar(select(func.count()).select_from(ResearchReport).where(listed)) or 0,
         "pdf_reports": db.scalar(
             select(func.count()).select_from(ResearchReport).where(ResearchReport.kind == "pdf",
-                                                                   ResearchReport.status == "read")
+                                                                   ResearchReport.status == "read", listed)
         ) or 0,
-        "calls": db.scalar(select(func.count()).select_from(ResearchCall)) or 0,
+        "calls": db.scalar(
+            select(func.count()).select_from(ResearchCall).join(ResearchReport).where(listed)
+        ) or 0,
         "waiting": db.scalar(
             select(func.count()).select_from(ResearchReport).where(
-                ResearchReport.status.in_(("discovered", "downloaded", "scanned")))
+                ResearchReport.status.in_(("discovered", "downloaded", "scanned")), listed)
         ) or 0,
     }

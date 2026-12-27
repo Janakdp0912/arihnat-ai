@@ -12,20 +12,22 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import joinedload
 
 from ..analytics import yahoo_symbol
+from ..brokers import ALLOWED_NAMES, allowed_broker
 from ..db import SessionLocal
 from ..quotes import quotes_for
-from .consolidate import active_calls, numbers
+from .consolidate import active_calls, numbers, verify_view
 from .documents import stored_pdf
 from .models import ResearchCall, ResearchCompanyView, ResearchReport, ResearchRun, ResearchSource
 from .parallel import snapshot as progress_snapshot
 from .runner import counts, is_running, last_success, run_research
+from .sources import BROKERS
 from .changes import rating_changes
 
 router = APIRouter(prefix="/research", tags=["research"])
 
 DISCLAIMER = (
     "Analyst views are the brokers' own. AI reads are interpretations, not predictions. "
-    "Prices are delayed market data. Not investment advice."
+    "Prices are from Angel One. Not investment advice."
 )
 
 
@@ -34,7 +36,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _quotes(pairs: set[tuple[str, str]]) -> dict[tuple[str, str], dict]:
-    """Delayed Yahoo quotes for (symbol, exchange) pairs."""
+    """Angel One quotes for (symbol, exchange) pairs."""
     keyed = {yahoo_symbol(s, e): (s, e) for s, e in pairs if s}
     if not keyed:
         return {}
@@ -97,6 +99,7 @@ def _latest(q: str, broker: str, outlook: str, rating: str, kind: str, days: int
             .options(joinedload(ResearchCall.report))
             .where(
                 ResearchReport.status == "read",
+                ResearchReport.broker.in_(ALLOWED_NAMES),
                 ResearchCall.duplicate_of.is_(None),
                 effective >= datetime.utcnow() - timedelta(days=days),
             )
@@ -119,7 +122,8 @@ def _latest(q: str, broker: str, outlook: str, rating: str, kind: str, days: int
         quotes = _quotes({(c.symbol, c.exchange) for c in calls})
         brokers = sorted({
             b for b in db.execute(
-                select(ResearchReport.broker).where(ResearchReport.status == "read").distinct()
+                select(ResearchReport.broker)
+                .where(ResearchReport.status == "read", ResearchReport.broker.in_(ALLOWED_NAMES)).distinct()
             ).scalars() if b
         })
         return {
@@ -151,7 +155,7 @@ def _report(report_id: int) -> dict | None:
     db = SessionLocal()
     try:
         report = db.get(ResearchReport, report_id)
-        if not report:
+        if not report or (report.broker and not allowed_broker(report.broker)):
             return None
         quotes = _quotes({(c.symbol, c.exchange) for c in report.calls})
         return {
@@ -190,7 +194,7 @@ def report_pdf(report_id: int, download: bool = False):
     try:
         report = db.get(ResearchReport, report_id)
         path = stored_pdf(report) if report else None
-        if not report or not path:
+        if not report or not path or (report.broker and not allowed_broker(report.broker)):
             raise HTTPException(404, "No stored PDF for this report")
         safe = "".join(ch for ch in (report.broker or "report") if ch.isalnum() or ch in " -_")[:40]
         name = f"{safe.strip() or 'report'}-{report.id}.pdf"
@@ -206,18 +210,36 @@ def report_pdf(report_id: int, download: bool = False):
 # Company analysis
 # --------------------------------------------------------------------------- #
 def _latest_view(db, symbol: str) -> ResearchCompanyView | None:
-    return db.execute(
+    view = db.execute(
         select(ResearchCompanyView).where(ResearchCompanyView.symbol == symbol)
         .order_by(ResearchCompanyView.generated_at.desc())
     ).scalars().first()
+    # Calls since removed leave nothing to check the text against, so hide the view.
+    if view and view.call_ids and db.scalar(
+        select(func.count()).select_from(ResearchCall).where(ResearchCall.id.in_(view.call_ids))
+    ) < len(view.call_ids):
+        return None
+    # A summary written from a broker outside the list must not be shown.
+    if view and view.call_ids and db.scalar(
+        select(func.count()).select_from(ResearchCall).join(ResearchReport)
+        .where(ResearchCall.id.in_(view.call_ids), ResearchReport.broker.not_in(ALLOWED_NAMES))
+    ):
+        return None
+    return view
 
 
-def _view_out(view: ResearchCompanyView | None, call_ids: list[int]) -> dict | None:
+def _view_out(db, view: ResearchCompanyView | None, call_ids: list[int]) -> dict | None:
     if not view:
         return None
+    # Checked on the way out too, so views written before the number check are covered.
+    calls = db.execute(
+        select(ResearchCall).options(joinedload(ResearchCall.report))
+        .where(ResearchCall.id.in_(view.call_ids or []))
+    ).scalars().unique().all()
+    summary, positives, negatives = verify_view(calls, view.summary, view.positives, view.negatives)
     return {
-        "outlook": view.outlook, "consensus": view.consensus, "summary": view.summary,
-        "positives": view.positives, "negatives": view.negatives, "model": view.model,
+        "outlook": view.outlook, "consensus": view.consensus, "summary": summary,
+        "positives": positives, "negatives": negatives, "model": view.model,
         "generated_at": _iso(view.generated_at),
         # The view was written from these calls; if newer calls arrived since,
         # the next run writes a new version.
@@ -234,6 +256,7 @@ def _companies(q: str, min_reports: int) -> dict:
             .where(
                 ResearchCall.symbol != "", ResearchCall.duplicate_of.is_(None),
                 ResearchReport.status == "read",
+                ResearchReport.broker.in_(ALLOWED_NAMES),
                 func.coalesce(ResearchReport.published_at, ResearchReport.discovered_at) >= since,
             ).distinct()
         ).all()
@@ -283,7 +306,7 @@ def _company(symbol: str) -> dict | None:
         stats = numbers(calls)
         history = db.execute(
             select(ResearchCall).join(ResearchReport).options(joinedload(ResearchCall.report))
-            .where(ResearchCall.symbol == symbol, ResearchReport.status == "read")
+            .where(ResearchCall.symbol == symbol, ResearchReport.status == "read", ResearchReport.broker.in_(ALLOWED_NAMES))
             .order_by(ResearchCall.id.desc()).limit(40)
         ).scalars().unique().all()
         return {
@@ -292,7 +315,7 @@ def _company(symbol: str) -> dict | None:
             "market": _price_block(quote, stats["avg_target"]),
             "calls": [_call_out(c, quote) for c in calls],
             "history": [_call_out(c) for c in history if c.id not in {x.id for x in calls}],
-            "view": _view_out(_latest_view(db, symbol), [c.id for c in calls]),
+            "view": _view_out(db, _latest_view(db, symbol), [c.id for c in calls]),
             "disclaimer": DISCLAIMER,
         }
     finally:
@@ -354,7 +377,10 @@ def _status() -> dict:
     try:
         runs = db.execute(select(ResearchRun).order_by(ResearchRun.started_at.desc()).limit(5)).scalars().all()
         success = last_success(db)
-        sources = db.execute(select(ResearchSource).order_by(ResearchSource.name)).scalars().all()
+        sources = db.execute(
+            select(ResearchSource).where(ResearchSource.key.in_([b["key"] for b in BROKERS]))
+            .order_by(ResearchSource.name)
+        ).scalars().all()
         return {
             "running": is_running(),
             "progress": progress_snapshot() if is_running() else None,

@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from ..brokers import ALLOWED_NAMES
+from ..factcheck import Checker
 from ..logging_setup import logged
 from ..llm import answered_by, complete_json
 from .models import ResearchCall, ResearchCompanyView, ResearchReport
@@ -53,7 +55,8 @@ def mark_duplicate_calls(db: Session, symbols: set[str]) -> int:
         calls = db.execute(
             select(ResearchCall).join(ResearchReport)
             .options(joinedload(ResearchCall.report))
-            .where(ResearchCall.symbol == symbol, ResearchReport.status == "read")
+            .where(ResearchCall.symbol == symbol, ResearchReport.status == "read",
+                   ResearchReport.broker.in_(ALLOWED_NAMES))
         ).scalars().unique().all()
         calls.sort(key=lambda c: (c.report.kind != "pdf", _when(c)))
         kept: list[ResearchCall] = []
@@ -85,6 +88,7 @@ def active_calls(db: Session, symbol: str) -> list[ResearchCall]:
             ResearchCall.symbol == symbol,
             ResearchCall.duplicate_of.is_(None),
             ResearchReport.status == "read",
+            ResearchReport.broker.in_(ALLOWED_NAMES),
         )
     ).scalars().unique().all()
     calls = [c for c in calls if _when(c) >= since]
@@ -117,6 +121,32 @@ def numbers(calls: list[ResearchCall]) -> dict:
         "high_target": max(targets) if targets else None,
         "low_target": min(targets) if targets else None,
     }
+
+
+def call_originals(call: ResearchCall) -> list:
+    """What the report itself says about a call, plus the figures computed in code."""
+    from .recent import describe, target_move  # imported late: recent imports this module
+    return [
+        call.report.title, call.report.text, call.rating_raw, call.target_price, call.action_quote, call.evidence,
+        target_move(call), describe(call), _when(call),
+    ]
+
+
+def verify_view(calls: list[ResearchCall], summary: str, positives: list[dict],
+                negatives: list[dict]) -> tuple[str, list[dict], list[dict]]:
+    """Drop sentences and points with a figure that is in none of the calls."""
+    checker = Checker([call_originals(c) for c in calls], numbers(calls), len(calls))
+    where = f"company view {calls[0].symbol}" if calls else "company view"
+
+    def points(entries):
+        cleaned = [{**p, "text": checker.clean(p["text"], where)} for p in entries]
+        return [p for p in cleaned if p["text"]]
+
+    return (
+        checker.clean(summary, where)
+        or "The overview was held back because a figure in it was not in the brokers' reports.",
+        points(positives), points(negatives),
+    )
 
 
 def _clean_points(value, valid: set[int]) -> list[dict]:
@@ -172,6 +202,11 @@ def build_view(db: Session, symbol: str) -> ResearchCompanyView | None:
     if not isinstance(response, dict):
         raise RuntimeError("AI returned no consolidated view")
     valid = set(ids)
+    summary, positives, negatives = verify_view(
+        calls, str(response.get("summary") or "").strip()[:900],
+        _clean_points(response.get("positives"), valid),
+        _clean_points(response.get("negatives"), valid),
+    )
     outlook = str(response.get("outlook") or "").lower()
     consensus = str(response.get("consensus") or "").lower()
     view = ResearchCompanyView(
@@ -179,9 +214,7 @@ def build_view(db: Session, symbol: str) -> ResearchCompanyView | None:
         call_ids=ids, calls_key=key,
         outlook=outlook if outlook in ("up", "down", "same") else "same",
         consensus=consensus if consensus in ("agree", "mixed", "conflict") else "mixed",
-        summary=str(response.get("summary") or "").strip()[:900],
-        positives=_clean_points(response.get("positives"), valid),
-        negatives=_clean_points(response.get("negatives"), valid),
+        summary=summary, positives=positives, negatives=negatives,
         model=answered_by(),
     )
     db.add(view)

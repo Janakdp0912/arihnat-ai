@@ -23,6 +23,12 @@ _lock = threading.Lock()
 _version = 0
 _store: dict[str, tuple[float, int, list]] = {}
 _stats = {"hit": 0, "miss": 0}
+_build_locks = [threading.Lock() for _ in range(16)]
+
+
+def building(key: str) -> threading.Lock:
+    """Hold while building ``key``, so simultaneous requests build a feed once."""
+    return _build_locks[hash(key) % len(_build_locks)]
 
 
 def make_key(*parts) -> str:

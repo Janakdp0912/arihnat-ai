@@ -11,6 +11,7 @@ import { ANALYSIS_STOCK_KEY } from './selection'
 const RECENT_KEY = 'ari-desk-analysis-recent'
 const MAX_RECENT = 6
 const PERIODS: { id: HistoryPeriod; label: string }[] = [
+  { id: '1d', label: '1D' },
   { id: '1m', label: '1M' },
   { id: '6m', label: '6M' },
   { id: '1y', label: '1Y' },
@@ -39,6 +40,14 @@ function money(value: number | null, currency: string): string {
   return `${sign}${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
 }
 
+// "2026-11-27" -> "27 Nov 2026"; the Max chart has one point a month, so just the month.
+function rangeDate(value: string | null | undefined, period: HistoryPeriod): string {
+  if (!value) return '—'
+  return new Date(`${value.slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', period === 'max'
+    ? { month: 'short', year: 'numeric' }
+    : { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
 function toStock(listing: WatchlistSearch, query: string): AnalysisStock {
   return {
     symbol: listing.ticker,
@@ -58,7 +67,7 @@ export default function AnalysisPanel() {
   const [results, setResults] = useState<WatchlistSearch[]>([])
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState('')
-  const [period, setPeriod] = usePersistentState<HistoryPeriod>('ari-analysis-period', '1y', ['1m', '6m', '1y', '5y', 'max'])
+  const [period, setPeriod] = usePersistentState<HistoryPeriod>('ari-analysis-period', '1y', ['1d', '1m', '6m', '1y', '5y', 'max'])
   const [history, setHistory] = useState<PriceHistory | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const searchSeq = useRef(0)
@@ -103,10 +112,30 @@ export default function AnalysisPanel() {
     return () => { cancelled = true }
   }, [stock, period])
 
+  // 1D view with Angel One: keep the price current while the tab is visible.
+  const live = period === '1d' && !!history?.live
+  useEffect(() => {
+    if (!stock || !live) return
+    let cancelled = false
+    let pending = false
+    const timer = window.setInterval(() => {
+      if (pending || document.visibilityState !== 'visible') return
+      pending = true
+      api.stockHistory(stock, '1d')
+        .then((data) => { if (!cancelled) setHistory(data) })
+        .catch(() => { /* keep the last prices on screen */ })
+        .finally(() => { pending = false })
+    }, 5_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [stock, live])
+
   function pick(next: AnalysisStock) {
     setStock(next)
     writeJson(sessionStorage, ANALYSIS_STOCK_KEY, next)
-    const updated = [next, ...recent.filter((r) => r.symbol !== next.symbol || r.exchange !== next.exchange)]
+    const updated = [next, ...recent.filter((r) => r.name !== next.name && (r.symbol !== next.symbol || r.exchange !== next.exchange))]
       .slice(0, MAX_RECENT)
     setRecent(updated)
     writeJson(localStorage, RECENT_KEY, updated)
@@ -119,8 +148,15 @@ export default function AnalysisPanel() {
     if (results[0]) pick(toStock(results[0], draft))
   }
 
-  const series = history?.series || []
+  // Never show one range's (or stock's) figures under another's button while loading.
+  const shown = history && stock && history.period === period
+    && history.symbol.toUpperCase() === stock.symbol.toUpperCase()
+    && history.exchange.toUpperCase() === stock.exchange.toUpperCase() ? history : null
+  const series = shown?.series || []
   const up = (history?.change_pct ?? 0) >= 0
+  // What the chosen range is measured from: yesterday's close for 1D, else the first close shown.
+  const base = (shown?.period === '1d' ? shown.previous_close : null) ?? shown?.first_close ?? null
+  const move = shown?.last_close != null && base != null ? shown.last_close - base : null
   const color = up ? '#16a34a' : '#dc2626'
   const stockKey = stock ? `${stock.exchange}:${stock.symbol}` : ''
 
@@ -190,16 +226,32 @@ export default function AnalysisPanel() {
               <h3>{stock.name}</h3>
               <span className="muted">{stock.exchange}:{stock.symbol}</span>
             </div>
-            {history?.available && (
+            {shown?.available && (
               <div className="analysis-price">
-                <strong>{money(history.last_close, history.currency)}</strong>
+                <strong>{money(shown.last_close, shown.currency)}</strong>
                 <span className={up ? 'good-text' : 'bad-text'}>
-                  {up ? '+' : ''}{history.change_pct?.toFixed(2)}% · {history.period_label}
+                  {move !== null ? `${move >= 0 ? '+' : '−'}${money(Math.abs(move), shown.currency)} (` : ''}
+                  {up ? '+' : ''}{shown.change_pct?.toFixed(2)}%{move !== null ? ')' : ''} · {shown.period_label}
                 </span>
-                <span className="muted">Close on {history.as_of}</span>
               </div>
             )}
           </div>
+
+          {shown?.available && base !== null && (
+            <div className={`analysis-compare ${up ? 'is-up' : 'is-down'}`}>
+              <div>
+                <span className="muted">
+                  {shown.period === '1d' ? 'Previous close' : `Start · ${rangeDate(series[0]?.date, shown.period)}`}
+                </span>
+                <strong>{money(base, shown.currency)}</strong>
+              </div>
+              <span className="analysis-arrow" aria-hidden="true">→</span>
+              <div>
+                <span className="muted">Latest · {rangeDate(shown.as_of, shown.period)}</span>
+                <strong>{money(shown.last_close, shown.currency)}</strong>
+              </div>
+            </div>
+          )}
 
           <section className="chart-block">
             <div className="section-title">
@@ -217,9 +269,9 @@ export default function AnalysisPanel() {
                 ))}
               </div>
             </div>
-            {historyLoading && !series.length ? (
+            {historyLoading && !shown ? (
               <div className="empty">Loading prices…</div>
-            ) : history?.available ? (
+            ) : shown?.available ? (
               <>
                 <ResponsiveContainer width="100%" height={280}>
                   <AreaChart data={series} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
@@ -234,20 +286,20 @@ export default function AnalysisPanel() {
                     <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10, fill: 'var(--muted)' }} width={64} />
                     <Tooltip
                       contentStyle={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 8, fontSize: 12 }}
-                      formatter={(value) => [money(Number(value), history.currency), 'Close']}
+                      formatter={(value) => [money(Number(value), shown.currency), 'Close']}
                     />
                     <Area type="monotone" dataKey="close" stroke={color} strokeWidth={2} fill="url(#analysisFill)" />
                   </AreaChart>
                 </ResponsiveContainer>
                 <div className="analysis-range muted">
-                  <span>From {series[0]?.date}: {money(history.first_close, history.currency)}</span>
-                  <span>High {money(history.high, history.currency)}</span>
-                  <span>Low {money(history.low, history.currency)}</span>
-                  <span>{history.note}</span>
+                  <span>From {series[0]?.date}: {money(shown.first_close, shown.currency)}</span>
+                  <span>High {money(shown.high, shown.currency)}</span>
+                  <span>Low {money(shown.low, shown.currency)}</span>
+                  <span>{shown.note}</span>
                 </div>
               </>
             ) : (
-              <div className="notice">{history?.note || 'Price history is unavailable for this stock.'}</div>
+              <div className="notice">{shown?.note || 'Price history is unavailable for this stock.'}</div>
             )}
           </section>
 

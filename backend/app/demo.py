@@ -34,7 +34,9 @@ DEMO_BROKERAGE = [
 
 def seed_demo(db: Session) -> dict:
     now = datetime.utcnow()
-    news_existing = set(db.execute(select(NewsItem.content_hash)).scalars().all())
+    news_existing = set(db.execute(
+        select(NewsItem.content_hash).execution_options(all_news=True)
+    ).scalars().all())
     news_added = 0
     for i, (market, key, source, title, body) in enumerate(DEMO_NEWS):
         h = f"demo-news-{i}"

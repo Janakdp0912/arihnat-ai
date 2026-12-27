@@ -15,16 +15,19 @@ export interface PinRequest {
 export function useWatchlist(active: boolean) {
   const [quotes, setQuotes] = useState<WatchlistQuote[]>([])
   const [quotesAt, setQuotesAt] = useState('')
+  const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
   const [quotesBusy, setQuotesBusy] = useState(false)
   const [pinBusy, setPinBusy] = useState(false)
   const [message, setMessage] = useState('')
 
-  const loadQuotes = useCallback(async () => {
-    setQuotesBusy(true)
+  // quiet: a timed refresh, so the refresh button does not flicker every few seconds.
+  const loadQuotes = useCallback(async (quiet = false) => {
+    if (!quiet) setQuotesBusy(true)
     try {
       const list = await api.watchlistQuotes()
       setQuotes(list)
+      setLoaded(true)
       setQuotesAt(new Date().toLocaleTimeString(undefined, {
         hour: '2-digit', minute: '2-digit', second: '2-digit',
       }))
@@ -36,16 +39,23 @@ export function useWatchlist(active: boolean) {
     }
   }, [])
 
-  // Live movement: refresh while the tab is open and visible. Prices come from
-  // Yahoo, which is polled server-side and cached for 30 seconds.
+  // Live movement: refresh while the tab is open and visible. Every few seconds
+  // while an open market is served by Angel One, otherwise every 30 seconds
+  // (quotes are cached server-side).
+  const live = quotes.some((q) => q.source === 'Angel One' && q.market_open)
+  useEffect(() => {
+    if (active) void loadQuotes()
+  }, [active, loadQuotes])
   useEffect(() => {
     if (!active) return
-    void loadQuotes()
+    let pending = false // never stack requests on a slow connection
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadQuotes()
-    }, 30_000)
+      if (pending || document.visibilityState !== 'visible') return
+      pending = true
+      void loadQuotes(true).finally(() => { pending = false })
+    }, live ? 3_000 : 30_000)
     return () => window.clearInterval(timer)
-  }, [active, loadQuotes])
+  }, [active, live, loadQuotes])
 
   async function pin(item: PinRequest): Promise<boolean> {
     setPinBusy(true)
@@ -80,7 +90,7 @@ export function useWatchlist(active: boolean) {
   const pinned = new Set(quotes.map((q) => q.symbol))
 
   return {
-    quotes, quotesAt, quotesBusy, pinBusy, error, setError, message, pinned,
+    quotes, loaded, quotesAt, quotesBusy, pinBusy, error, setError, message, pinned,
     loadQuotes, pin, unpin,
   }
 }

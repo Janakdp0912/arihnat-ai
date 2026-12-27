@@ -1312,6 +1312,12 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .analysis-head h3 { margin: 0 0 2px; font-size: 20px; }
 .analysis-price { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .analysis-price strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+.analysis-compare { display: flex; align-items: stretch; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
+.analysis-compare > div { display: flex; flex-direction: column; gap: 2px; min-width: 180px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 12px; font-size: 12px; }
+.analysis-compare > div strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+.analysis-compare.is-up > div:last-child { border: 2px solid #16a34a; background: rgba(22, 163, 74, .08); }
+.analysis-compare.is-down > div:last-child { border: 2px solid #dc2626; background: rgba(220, 38, 38, .08); }
+.analysis-arrow { align-self: center; font-size: 22px; color: var(--muted); }
 .analysis-range { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; margin-top: 6px; }
 
 /* News article view: source, summary, stocks */
@@ -1560,3 +1566,63 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .morning-points { margin: 0 0 10px; padding-left: 18px; font-size: 12.5px; line-height: 1.5; display: grid; gap: 4px; }
 .morning-points li::marker { color: var(--accent); }
 .morning-sources-title { margin: 6px 0 4px; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+
+/* Long suggestion chips wrap on narrow screens instead of widening the page. */
+.keyword-chip { max-width: 100%; white-space: normal; text-align: left; }
+
+.login-page { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.login-box { width: min(340px, 100%); display: grid; gap: 10px; }
+
+.news-count { white-space: nowrap; }
+.news-count .muted { font-size: 0.8em; }
+
+.forecast { margin-top: 10px; display: grid; gap: 12px; font-size: 13px; line-height: 1.55; }
+.forecast p, .forecast h4, .forecast ul { margin: 0; }
+.forecast-verdict { display: flex; gap: 14px; align-items: center; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel-2); }
+.forecast-verdict strong { display: block; font-size: 20px; line-height: 1.3; }
+.forecast-verdict span { font-size: 14px; }
+.forecast-verdict .forecast-icon { font-size: 26px; }
+.forecast-verdict.up { background: var(--good-bg); border-color: var(--good-border); }
+.forecast-verdict.up strong, .forecast-verdict.up .forecast-icon { color: var(--good); }
+.forecast-verdict.down { background: var(--bad-bg); border-color: var(--bad-border); }
+.forecast-verdict.down strong, .forecast-verdict.down .forecast-icon { color: var(--bad); }
+.forecast-why { font-size: 14px; }
+.forecast-sure > div:first-child { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.forecast-sure > div:first-child span { color: var(--muted); }
+.forecast-meter { position: relative; height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; }
+.forecast-meter span { display: block; height: 100%; background: var(--muted); }
+.forecast-meter span.up { background: var(--good); }
+.forecast-meter span.down { background: var(--bad); }
+.forecast-meter i { position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: var(--text); }
+.forecast-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+.forecast-sides section { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; border-top: 3px solid var(--muted); }
+.forecast-sides section.up { border-top-color: var(--good); }
+.forecast-sides section.down { border-top-color: var(--bad); }
+.forecast-sides h4 { font-size: 12px; margin-bottom: 6px; }
+.forecast-sides ul { padding-left: 16px; display: grid; gap: 5px; list-style: disc; }
+.forecast .forecast-sides li { border: 0; padding: 0; background: none; display: list-item; }
+.forecast-risk { padding: 9px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+.forecast-more summary { cursor: pointer; color: var(--accent); font-weight: 700; font-size: 12px; }
+.forecast-more p { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.forecast-foot { font-size: 11px; color: var(--muted); }
+.forecast-note { font-size: 12px; }
+button.ticker-tag { font-family: inherit; cursor: pointer; }
+button.ticker-tag:hover { text-decoration: underline; }
+.ai-wait { margin-top: 10px; padding: 14px 16px; border: 1px solid var(--good-border); border-radius: 12px; background: var(--accent-soft); }
+.ai-wait-head { display: flex; gap: 12px; align-items: center; }
+.ai-wait-head > div { flex: 1; }
+.ai-wait-head strong { display: block; font-size: 15px; color: var(--accent); }
+.ai-wait-head div span { font-size: 12px; color: var(--muted); }
+.ai-wait-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ai-wait-spinner { width: 24px; height: 24px; border-radius: 50%; border: 3px solid var(--good-border); border-top-color: var(--accent); animation: ai-spin .8s linear infinite; }
+.ai-wait-lines { display: grid; gap: 7px; margin-top: 12px; }
+.ai-wait-lines i { height: 9px; border-radius: 5px; background: var(--good-border); animation: ai-pulse 1.4s ease-in-out infinite; }
+.ai-wait-lines i:nth-child(2) { width: 82%; animation-delay: .2s; }
+.ai-wait-lines i:nth-child(3) { width: 58%; animation-delay: .4s; }
+@keyframes ai-spin { to { transform: rotate(360deg); } }
+@keyframes ai-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .ai-wait-spinner, .ai-wait-lines i { animation: none; } }
+.forecast-usual { padding: 10px 14px; border: 1px dashed var(--line); border-radius: 10px; }
+.forecast-usual span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+.forecast-usual strong { display: block; font-size: 16px; }
+.forecast-usual small { display: block; font-size: 11px; color: var(--muted); }

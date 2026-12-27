@@ -43,22 +43,22 @@ def test_long_report_respects_the_text_cap(monkeypatch):
 # --------------------------------------------------------------------------- #
 LISTING_HTML = """
 <a href="/ResReport/TATA-2-12-26-PL.pdf">Tata Steel - Q2 update</a>
-<a href="https://plindia.com/ResReport/Banks-2-12-26-PL.pdf"><span>Banks</span></a>
+<a href="https://simplehai.axisdirect.in/ResReport/Banks-2-12-26-PL.pdf"><span>Banks</span></a>
 <a href="/pdf/Investor-Charter.pdf">Investor charter</a>
 <a href="https://evil.example/ResReport/x.pdf">elsewhere</a>
 """
 
 
 def test_listing_queues_only_research_pdfs_on_the_broker_site(db, monkeypatch):
-    monkeypatch.setattr(documents, "LISTINGS", [{"broker": "plindia", "url": "https://www.plindia.com/",
+    monkeypatch.setattr(documents, "LISTINGS", [{"broker": "axis", "url": "https://simplehai.axisdirect.in/",
                                                  "pdf": r"/ResReport/"}])
     monkeypatch.setattr(documents, "fetch_public",
-                        lambda *a, **k: (LISTING_HTML.encode(), "https://www.plindia.com/", "text/html"))
+                        lambda *a, **k: (LISTING_HTML.encode(), "https://simplehai.axisdirect.in/", "text/html"))
     stats = documents.discover_listings(db, max_new=10)
     assert stats["queued"] == 2
     rows = db.execute(select(rm.ResearchReport)).scalars().all()
     assert {r.title for r in rows} == {"Tata Steel - Q2 update", "Banks-2-12-26-PL"}  # short link text: file name
-    assert all(r.discovered_via == "listing" and r.broker == "Prabhudas Lilladher" for r in rows)
+    assert all(r.discovered_via == "listing" and r.broker == "Axis Securities" for r in rows)
     assert documents.discover_listings(db, max_new=10)["skipped_known"] == 2  # no duplicates
 
 
@@ -227,7 +227,7 @@ def test_history_turns_hold_then_buy_into_a_new_buy(db):
 def test_stated_changes_sort_into_the_right_lists(db):
     _call(db, "HDFC Securities", "SELL", 1, symbol="A", action="downgrade", prior="ADD")
     _call(db, "Goldman Sachs", "Buy", 1, symbol="B", action="initiate", kind="news")
-    _call(db, "Nuvama", "HOLD", 1, symbol="C", action="downgrade", prior="BUY")
+    _call(db, "Jefferies", "HOLD", 1, symbol="C", action="downgrade", prior="BUY")
     _call(db, "Kotak", "Buy", 1, symbol="D", action="maintain")
     lists = changes.rating_changes(db, days=7)
     assert [r["symbol"] for r in lists["downgrades_to_sell"]] == ["A"]
@@ -236,7 +236,7 @@ def test_stated_changes_sort_into_the_right_lists(db):
 
 
 def test_rereading_a_report_keeps_call_ids(db, monkeypatch):
-    report = rm.ResearchReport(kind="pdf", broker="PL", title="t", source_url="https://x/r", url_key="r",
+    report = rm.ResearchReport(kind="pdf", broker="Motilal Oswal", title="t", source_url="https://x/r", url_key="r",
                                status="downloaded", text="Tata Steel Rating: BUY TP: Rs 186 We upgrade to BUY from HOLD")
     db.add(report)
     db.commit()
@@ -261,7 +261,7 @@ def test_rereading_a_report_keeps_call_ids(db, monkeypatch):
 
 def test_reread_keeps_a_proven_call_the_ai_missed(db, monkeypatch):
     text = "Tata Steel Rating: BUY TP: Rs 186. Infosys Rating: SELL TP: Rs 1,200"
-    report = rm.ResearchReport(kind="pdf", broker="PL", title="t", source_url="https://x/k", url_key="k",
+    report = rm.ResearchReport(kind="pdf", broker="Motilal Oswal", title="t", source_url="https://x/k", url_key="k",
                                status="downloaded", text=text)
     db.add(report)
     db.commit()
@@ -283,7 +283,7 @@ def test_reread_keeps_a_proven_call_the_ai_missed(db, monkeypatch):
 
 def test_reread_does_not_erase_a_proven_target(db, monkeypatch):
     text = "Tata Steel Rating: BUY TP: Rs 186"
-    report = rm.ResearchReport(kind="pdf", broker="PL", title="t", source_url="https://x/z", url_key="z",
+    report = rm.ResearchReport(kind="pdf", broker="Motilal Oswal", title="t", source_url="https://x/z", url_key="z",
                                status="downloaded", text=text)
     db.add(report)
     db.commit()
@@ -300,3 +300,23 @@ def test_reread_does_not_erase_a_proven_target(db, monkeypatch):
     call = report.calls[0]
     assert call.target_price == 186.0
     assert {e["field"] for e in call.evidence} == {"rating", "target_price"}
+
+
+def test_brokers_short_names_find_their_stock():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.db import Base
+    from app.models import Ticker
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for symbol, name, aliases in (("HAL", "Hindustan Aeronautics", ["hal"]),
+                                      ("MEDANTA", "Global Health Limited", []),
+                                      ("LT", "Larsen & Toubro", ["l&t"])):
+            session.add(Ticker(symbol=symbol, exchange="NSE", company_name=name, market="INDIA", aliases=aliases))
+        session.commit()
+        assert extract.resolve_stock(session, "HAL", "")[0] == "HAL"
+        assert extract.resolve_stock(session, "Global Health Ltd (Medanta)", "")[0] == "MEDANTA"
+        assert extract.resolve_stock(session, "Larsen and Toubro", "")[0] == "LT"

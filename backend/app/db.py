@@ -53,7 +53,7 @@ _WANTED_COLUMNS = {
     "news_items": {
         "ai_checked_at": "TIMESTAMP", "ai_attempts": "INTEGER DEFAULT 0",
         "article_url": "TEXT DEFAULT ''", "article_status": "TEXT DEFAULT ''",
-        "article_checked_at": "TIMESTAMP",
+        "article_checked_at": "TIMESTAMP", "filing_text": "TEXT DEFAULT ''",
     },
     "brokerage_reports": {"ai_checked_at": "TIMESTAMP", "ai_attempts": "INTEGER DEFAULT 0"},
     "morning_items": {"impact": "TEXT DEFAULT ''"},
@@ -96,7 +96,7 @@ _POSTGRES_TYPES = {
     "news_items": {
         "ai_checked_at": "TIMESTAMP NULL", "ai_attempts": "INTEGER DEFAULT 0",
         "article_url": "TEXT DEFAULT ''", "article_status": "TEXT DEFAULT ''",
-        "article_checked_at": "TIMESTAMP NULL",
+        "article_checked_at": "TIMESTAMP NULL", "filing_text": "TEXT DEFAULT ''",
     },
     "brokerage_reports": {"ai_checked_at": "TIMESTAMP NULL", "ai_attempts": "INTEGER DEFAULT 0"},
     "morning_items": {"impact": "VARCHAR(10) DEFAULT ''"},

@@ -27,10 +27,12 @@ from urllib.parse import urlsplit
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .filings import is_filing, read_filings
 from .logging_setup import logged
 from .firecrawl_client import available as search_available
 from .firecrawl_client import search as firecrawl_search
 from .models import NewsItem, NewsSignal, NewsView
+from .sources import exchanges_only
 from .report_content import _extract_text
 from .research.sources import FetchRefused, fetch_public
 
@@ -112,7 +114,8 @@ def read_article(title: str, publisher: str) -> dict:
 def _remaining_today(db: Session) -> int:
     used = db.scalar(
         select(func.count()).select_from(NewsItem)
-        .where(NewsItem.article_checked_at >= datetime.utcnow() - timedelta(days=1))
+        .where(NewsItem.article_checked_at >= datetime.utcnow() - timedelta(days=1),
+               NewsItem.filing_text.is_(None) | (NewsItem.filing_text == ""))
     ) or 0
     return max(0, DAILY_LIMIT - used)
 
@@ -181,6 +184,9 @@ def article_job() -> dict:
     """Scheduler entry point: read a few important stories' articles."""
     from .db import SessionLocal
 
+    if exchanges_only():  # the article search reads publisher sites
+        return {"skipped": "exchange news only"}
+
     db = SessionLocal()
     try:
         return enrich_pending(db)
@@ -208,7 +214,14 @@ def read_now(item_id: int) -> None:
         _reading.add(item_id)
     db = SessionLocal()
     try:
-        result = enrich_one(db, item_id)
+        item = db.get(NewsItem, item_id)
+        if item and is_filing(item):
+            result = read_filings(db, [item])
+            result["relabel"] = result.get("ok", 0)
+        elif exchanges_only():
+            return
+        else:
+            result = enrich_one(db, item_id)
     except Exception:  # noqa: BLE001
         db.rollback()
         log.exception("Reading article for story %s failed", item_id)

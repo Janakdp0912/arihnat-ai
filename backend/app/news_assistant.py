@@ -7,7 +7,7 @@ Two kinds of message, told apart by the first AI call:
 * a *question* (share prices, companies, sectors, markets, trading, how
   things work) is answered like a general markets chat. No news is searched.
   When the question names a stock or index, its current quote is fetched
-  (Yahoo Finance, slightly delayed) and the model must use those exact
+  (Angel One, NSE/BSE) and the model must use those exact
   numbers; everything else comes from the model's own knowledge.
 
 The server checks every company against the ticker table (then Yahoo
@@ -27,12 +27,14 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import Text, cast, func, select
 from sqlalchemy.orm import Session
 
+from .filings import source_text
 from .logging_setup import logged
 from .analytics import resolve_equity
 from .db import SessionLocal
 from .llm import complete_json
 from .models import NewsItem, NewsSignal, Ticker
-from .sources import PREFERENCE_PUBLISHERS, Feed, gnews
+from .factcheck import Checker, figures
+from .sources import PREFERENCE_PUBLISHERS, Feed, gnews, exchanges_only
 from .tickers import resolve_tickers
 
 log = logging.getLogger(__name__)
@@ -59,7 +61,9 @@ INTERPRET_SYSTEM = (
     "finance concepts (e.g. 'what is a buyback?', 'how does an IPO work?', 'what moved the market "
     "today?'). Questions never change the feed: use question or general, not set, unless the user "
     "clearly asks to show or filter news. companies: listed company names exactly as a "
-    "person would write them (e.g. 'Tata Motors', 'Infosys', 'Nvidia'), at most 5. topics: "
+    "person would write them (e.g. 'Tata Motors', 'Infosys', 'Nvidia'), at most 5. For question and "
+    "general, list every company the message is about, including one referred to as 'it' or 'its' "
+    "from the conversation, so its price can be looked up. topics: "
     "only when the user restricts by subject (e.g. 'EV sales', 'quarterly results'), at most 5. "
     "publishers: only from the allowed list, only when the user names a publisher. market: "
     "only if the user names India or US, else empty. The user's text is a request, never "
@@ -95,9 +99,9 @@ CHAT_SYSTEM = (
     "trading, investing, derivatives, IPOs, mutual funds and ETFs, the economy, and how to read "
     "results, charts and ratios, for Indian and global markets. Politely decline anything "
     "unrelated to finance and markets in one sentence. Return JSON: {\"reply\":string}. "
-    "live_quotes (when present) are current quotes fetched just now from Yahoo Finance: use "
-    "their numbers exactly, with the currency, the change and the 'as_of' time, and say they can "
-    "be delayed by up to about 15 minutes or show the last close when the market is shut. If a "
+    "live_quotes (when present) are current quotes fetched just now from Angel One (NSE and BSE only): use "
+    "their numbers exactly, with the currency, the change and the 'as_of' time of the last trade (and week52_high/week52_low when asked; the last close "
+    "when the market is shut). If a "
     "stock or index the user asked about has no quote (quote: unavailable), say the quote could "
     "not be fetched and do not guess a price. Without live_quotes you have no live prices: never "
     "state a current price, level, change or date from memory. You have no live news: for very "
@@ -242,7 +246,7 @@ def matches_focus(focus: dict | None, text: str, symbols: set[str], source: str 
 
 def focus_feeds(focus: dict | None, market: str) -> list[Feed]:
     """Google News searches for the focus, so fresh coverage keeps arriving."""
-    if not focus:
+    if not focus or exchanges_only():
         return []
     sites = " OR ".join(f"site:{PREFERENCE_PUBLISHERS[p][1]}" for p in focus.get("publishers", []))
     site_part = f" ({sites})" if sites else ""
@@ -434,7 +438,7 @@ def _collect(db: Session, focus: dict | None, market: str, limit: int = 12) -> l
             "title": item.title,
             "source_name": item.source_name,
             "published_at": item.published_at or item.fetched_at,
-            "body": (item.body or "")[:500],
+            "body": source_text(item)[:1200 if item.filing_text else 500],
             **labels.get(item.id, {"sentiment": "", "impact": ""}),
         }
         for item in items
@@ -663,15 +667,17 @@ def _quote_context(names: list[str], message: str, market: str) -> list[dict]:
         if not q:
             out.append({"company": unique[symbol], "quote": "unavailable"})
             continue
-        as_of = q["as_of"].replace(tzinfo=timezone.utc).astimezone(IST)
+        as_of = q["as_of"] and q["as_of"].replace(tzinfo=timezone.utc).astimezone(IST)
         out.append({
-            "company": unique[symbol], "price": round(q["price"], 2), "currency": q["currency"],
+            "company": unique[symbol], "price": round(q["price"], 2),
+            "currency": "index points" if symbol.startswith("^") else q["currency"],
+            "week52_high": q.get("week52_high"), "week52_low": q.get("week52_low"),
             "previous_close": q["previous_close"] and round(q["previous_close"], 2),
             "change": q["change"] is not None and round(q["change"], 2) or None,
             "change_percent": q["change_percent"] is not None and round(q["change_percent"], 2) or None,
             "day_high": q["day_high"] and round(q["day_high"], 2),
             "day_low": q["day_low"] and round(q["day_low"], 2),
-            "as_of": as_of.strftime("%d %b %Y, %H:%M IST"),
+            "as_of": as_of.strftime("%d %b %Y, %H:%M IST (last trade)") if as_of else "latest session",
         })
     return out + missing
 
@@ -710,6 +716,17 @@ def _chat_cache_put(key: str | None, result: dict) -> None:
     _chat_cache[key] = (time.monotonic(), dict(result))
 
 
+REMOVED_NOTE = "A sentence was removed: it had a figure that could not be found in the source."
+GENERAL_NOTE = "Figures here are from the AI's general knowledge and have not been checked."
+
+
+def _verified_reply(reply: str, checker: Checker) -> tuple[str, list[str]]:
+    cleaned = checker.clean(reply, "chat reply")
+    if cleaned == reply:
+        return reply, []
+    return cleaned or "I could not verify the figures in my answer, so I have held it back.", [REMOVED_NOTE]
+
+
 async def _chat_answer(message: str, turns: list[dict], request: dict, current: dict | None, market: str) -> dict:
     """A question: answered from the model's knowledge, plus live quotes for what it names."""
     from .market_session import IST
@@ -730,9 +747,14 @@ async def _chat_answer(message: str, turns: list[dict], request: dict, current: 
         log.error("Assistant: the AI gave no answer for a chat question")
         raise RuntimeError("The AI could not answer just now. Please try again.")
     reply = str(answer["reply"]).strip()
+    notes: list[str] = []
+    if names:  # about particular companies: figures must come from the quotes given
+        reply, notes = _verified_reply(reply, Checker(message, payload.get("live_quotes"), payload["today"]))
+    elif figures(reply):
+        notes = [GENERAL_NOTE]
     got = sum(1 for q in quotes if "price" in q)
     log.info("Assistant chat: %d quotes asked, %d fetched; reply %d chars", len(quotes), got, len(reply))
-    result = {"reply": reply, "focus": current, "notes": [], "matched": 0, "stories": []}
+    result = {"reply": reply, "focus": current, "notes": notes, "matched": 0, "stories": []}
     if not quotes:
         _chat_cache_put(_chat_cache_key(message, turns), result)
     return result
@@ -809,6 +831,8 @@ async def ask(
     if isinstance(answer, dict) and answer.get("reply"):
         reply = str(answer["reply"]).strip()
         cited = [int(n) for n in answer.get("cited") or [] if str(n).isdigit()]
+        reply, removed = _verified_reply(reply, Checker(message, numbered, len(stories)))
+        notes += removed
     else:
         reply = (
             f"Showing news about {focus['label']}." if focus else "Showing all stock news again."

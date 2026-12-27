@@ -17,6 +17,23 @@ class Settings(BaseSettings):
     # Extra browser origins allowed to call the API (comma separated). Not needed
     # when the backend serves the built frontend itself.
     cors_origins: str = ""
+    # Angel One SmartAPI, for NSE/BSE watchlist prices. All four or none.
+    angelone_api_key: str = ""
+    angelone_client_code: str = ""
+    angelone_pin: str = ""
+    angelone_totp_secret: str = ""
+    # Where news comes from: "exchanges" = only NSE and BSE official feeds;
+    # "all" = publishers, Google News and article search as well (adds US news).
+    news_sources: str = "exchanges"
+    # Make price forecasts for high-impact stories before anyone opens them.
+    forecast_prepare: bool = True
+    # Sunday 23:59 IST: delete stories older than Friday's market close (backed up first).
+    weekly_wipe_enabled: bool = True
+    # Where share prices come from. "angelone": Angel One only (NSE/BSE; other
+    # markets show no price). "any": Yahoo Finance may fill the gaps.
+    price_source: str = "angelone"
+    # Shared login password; empty leaves the app open (local use only).
+    app_password: str = ""
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_enabled: bool = True

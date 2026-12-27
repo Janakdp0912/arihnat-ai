@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { KEYWORD_CATEGORIES } from './categories'
 
 /** Special pick that means "no category filter — show every story". */
@@ -13,6 +13,12 @@ interface Props {
 export default function KeywordPicker({ selected, onApply, onClose }: Props) {
   const [draft, setDraft] = useState<string[]>(selected)
   const [query, setQuery] = useState('')
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   const needle = query.trim().toLowerCase()
   const categories = needle

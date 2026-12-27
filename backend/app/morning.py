@@ -17,6 +17,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .factcheck import Checker
+from .filings import source_text
+from .research.consolidate import call_originals
 from .logging_setup import logged
 from .llm import ai_available, complete_json
 from .market_session import IST
@@ -85,6 +88,7 @@ def build_morning_list(db: Session, market: str = "ALL") -> dict:
 
     stocks: dict[tuple[str, str], dict] = {}
     evidence: dict[str, dict] = {}
+    originals: dict[str, list] = {}  # what each piece of evidence really says, for the number check
 
     def stock(symbol: str, exchange: str, company: str, item_market: str) -> dict:
         key = (exchange.upper() or "NSE", symbol.upper())
@@ -111,11 +115,12 @@ def build_morning_list(db: Session, market: str = "ALL") -> dict:
             row["ticker_id"] = ticker.id
         ref = f"b{call.id}"
         evidence[ref] = _call_reason(call)
+        originals[ref] = call_originals(call)
         row["evidence"].append({
             "id": ref, "kind": "brokerage", "text": evidence[ref]["text"],
             "rating": call.rating or "unrated", "target_move": target_move(call),
             "rating_change": describe(call) or "not stated",
-            "broker_view": " ".join(call.summary or [])[:300],
+            "broker_view": " ".join(call.summary or [])[:900],
         })
         row["brokerage_count"] += 1
 
@@ -133,10 +138,11 @@ def build_morning_list(db: Session, market: str = "ALL") -> dict:
         row["ticker_id"] = ticker.id
         ref = f"n{signal.id}"
         evidence[ref] = _news_reason(signal, item)
+        originals[ref] = [item.title, source_text(item), item.published_at, item.fetched_at]
         row["evidence"].append({
             "id": ref, "kind": "news", "headline": item.title[:200],
             "sentiment": {"up": "Bullish", "down": "Bearish"}.get(signal.direction, "Neutral"),
-            "impact": signal.materiality, "reason": (signal.reasoning or "")[:240],
+            "impact": signal.materiality, "reason": (signal.reasoning or "")[:500],
         })
         row["news_count"] += 1
         if item.id not in row["news_ids"]:
@@ -170,17 +176,21 @@ def build_morning_list(db: Session, market: str = "ALL") -> dict:
                     and any(ev["id"] == str(e) for ev in row["evidence"])]
             if not refs:
                 refs = [ev["id"] for ev in row["evidence"][:3]]
+            checker = Checker([originals[ev["id"]] for ev in row["evidence"]],
+                              row["news_count"], row["brokerage_count"], run_date)
+            where = f"Morning list {row['symbol']}"
             picks.append({
                 "row": row,
                 "direction": "down" if str(entry.get("direction")).lower() == "down" else "up",
                 "impact": clean_impact(entry.get("impact")) or "low",
-                "why": " ".join(str(entry.get("summary") or entry.get("why") or "").split())[:700],
+                "why": checker.clean(" ".join(str(entry.get("summary") or entry.get("why") or "").split())[:700], where),
                 "points": [
                     " ".join(str(p).split()).lstrip("•-* ")[:240]
                     for p in (entry.get("key_points") or [])[:MAX_POINTS] if str(p).strip()
                 ] if isinstance(entry.get("key_points"), list) else [],
                 "refs": refs,
             })
+            picks[-1]["points"] = [x for x in (checker.clean(p, where) for p in picks[-1]["points"]) if x]
             if len(picks) >= MAX_ITEMS:
                 break
         if not picks:

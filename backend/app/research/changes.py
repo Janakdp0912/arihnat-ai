@@ -17,6 +17,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from ..brokers import ALLOWED_NAMES
 from ..logging_setup import logged
 from .consolidate import _broker_key, _when
 from .models import ResearchCall, ResearchReport
@@ -34,6 +35,7 @@ def _research_calls(db: Session, symbols: set[str] | None = None) -> list[Resear
             ResearchCall.duplicate_of.is_(None),
             ResearchCall.symbol != "",
             ResearchReport.status == "read",
+            ResearchReport.broker.in_(ALLOWED_NAMES),
         )
     )
     if symbols is not None:

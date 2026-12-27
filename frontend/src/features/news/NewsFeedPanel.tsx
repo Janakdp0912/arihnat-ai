@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { FeedItem } from '../../shared/types'
+import type { FeedItem, NewsTicker } from '../../shared/types'
 import ImpactChip from '../../shared/ImpactChip'
 import { formatDate, timezoneLabel } from '../../shared/api'
 import SavedSessions from './SavedSessions'
@@ -29,6 +29,7 @@ interface Props {
   onRangeChange: (value: string) => void
   onOpen: (id: number) => void
   onSummary: (id: number) => void
+  onAnalyse: (stock: NewsTicker) => void
   onLiveRefresh: () => void
 }
 
@@ -45,7 +46,7 @@ export default function NewsFeedPanel({
   live, marketOpen, marketLabel, market, lastUpdated, liveBusy,
   query, keywords,
   onQueryChange, onOpenKeywords, onRangeChange,
-  onOpen, onSummary, onLiveRefresh,
+  onOpen, onSummary, onAnalyse, onLiveRefresh,
 }: Props) {
   const shown = items
   const rangeLabel = ranges.find((r) => r.value === range)?.label.toLowerCase() || range
@@ -213,10 +214,18 @@ export default function NewsFeedPanel({
                 <span className="news-tags">
                   {item.tickers.length > 0 ? (
                     item.tickers.slice(0, 3).map((t) => (
-                      <span key={t.symbol + t.exchange} className={`ticker-tag ${t.direction}`}>
+                      <button
+                        type="button"
+                        key={t.symbol + t.exchange}
+                        className={`ticker-tag ${t.direction}`}
+                        title={`Open ${t.company_name} in Analysis`}
+                        onClick={(e) => { e.stopPropagation(); onAnalyse(t) }}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
                         {t.exchange}:{t.symbol} · {t.event_type.replace('_', ' ')}
                         {t.impact && <span className={`prob-mini impact-text-${t.impact}`}>{t.impact}</span>}
-                      </span>
+                        {' ↗'}
+                      </button>
                     ))
                   ) : (
                     <>

@@ -5,9 +5,10 @@ interface Props {
   summary: Summary | null
   onOpenNews: (id: number) => void
   onGoTo: (tab: 'news' | 'movers' | 'brokerage') => void
+  onOpenRatingChanges: () => void
 }
 
-export default function SummaryStrip({ summary, onOpenNews, onGoTo }: Props) {
+export default function SummaryStrip({ summary, onOpenNews, onGoTo, onOpenRatingChanges }: Props) {
   if (!summary) return null
   return (
     <section className="briefing">
@@ -55,13 +56,13 @@ export default function SummaryStrip({ summary, onOpenNews, onGoTo }: Props) {
           <span className="stat-label">Tracked items</span>
           <span className="stat-sub">open movers →</span>
         </button>
-        <button className="stat-card accent-green" onClick={() => onGoTo('brokerage')}>
+        <button className="stat-card accent-green" onClick={onOpenRatingChanges}>
           <span className="stat-icon">＋</span>
           <span className="stat-value">{summary.new_buys}</span>
           <span className="stat-label">New / upgraded buys</span>
           <span className="stat-sub">brokers’ rating changes, last 7 days</span>
         </button>
-        <button className="stat-card accent-red" onClick={() => onGoTo('brokerage')}>
+        <button className="stat-card accent-red" onClick={onOpenRatingChanges}>
           <span className="stat-icon">↓</span>
           <span className="stat-value">{summary.downgrades}</span>
           <span className="stat-label">Downgrades to sell</span>

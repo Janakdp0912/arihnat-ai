@@ -8,7 +8,7 @@ news?" for the article modal. Steps:
 2. Fetch fresh Google News coverage for that company (time-boxed) and let the
    AI label what is new.
 3. Collect the stored stories about the company from the last 7 days, plus
-   the price context (Yahoo daily closes).
+   the price context (Angel One daily closes).
 4. Ask the AI for a near-term direction call that cites only the numbered
    sources it was given. The server drops any citation that isn't real.
 
@@ -27,6 +27,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .factcheck import Checker
+from .filings import source_text
 from .logging_setup import logged
 from .analytics import price_analytics
 from .db import SessionLocal
@@ -114,7 +116,7 @@ def _stories(db: Session, focus: dict, market: str) -> list[dict]:
             "source_name": item.source_name,
             "url": item.url,
             "published_at": item.published_at or item.fetched_at,
-            "body": (item.body or "")[:450],
+            "body": source_text(item)[:1200 if item.filing_text else 450],
             **labels.get(item.id, {"sentiment": "", "impact": "", "ai_reason": ""}),
         }
         for index, item in enumerate(unique, start=1)
@@ -192,6 +194,23 @@ def _ask_ai(company: dict, prices: dict, levels: list[dict], stories: list[dict]
     return complete_json(OUTLOOK_SYSTEM, json.dumps(payload), max_tokens=900)
 
 
+def _verify(response, checker: Checker) -> None:
+    """Blank any sentence with a figure the AI was not given; _clean then drops
+    reasons left empty, and a call left with no reason becomes "unclear"."""
+    if not isinstance(response, dict):
+        return
+    for key in ("summary", "risk"):
+        response[key] = checker.clean(str(response.get(key, "")), f"outlook {key}")
+    view = response.get("price_view") if isinstance(response.get("price_view"), dict) else {}
+    if view:
+        view["text"] = checker.clean(str(view.get("text", "")), "outlook price view")
+    for entry in [*(response.get("reasons") or []), *(view.get("watch") or [])]:
+        if isinstance(entry, dict):
+            for key in ("text", "why"):
+                if key in entry:
+                    entry[key] = checker.clean(str(entry[key]), "outlook reason")
+
+
 def _clean(response, stories: list[dict], levels: list[dict] | None = None) -> dict | None:
     """Keep only well-formed fields and citations that point at real stories."""
     if not isinstance(response, dict):
@@ -227,7 +246,7 @@ def _clean(response, stories: list[dict], levels: list[dict] | None = None) -> d
         level = by_key.get(str(entry.get("level", "")).strip())
         why = str(entry.get("why", "")).strip()[:300]
         if level and why and all(w["key"] != level["key"] for w in watch):
-            # The price shown is ours, from Yahoo; the AI only picks the level.
+            # The price shown is ours, from market data; the AI only picks the level.
             watch.append({**level, "why": why})
     return {
         "price_view": {"text": str(view.get("text", "")).strip()[:500], "watch": watch}
@@ -295,6 +314,7 @@ async def company_outlook(company: dict, market: str, refresh: bool = False) -> 
         return result
 
     response = await asyncio.to_thread(_ask_ai, company, prices, levels, stories)
+    _verify(response, Checker(stories, _price_line(prices), levels, company))
     cleaned = _clean(response, stories, levels)
     if not cleaned:
         result = _empty(company, "pending", "AI analysis is not available right now. Try again in a minute.")

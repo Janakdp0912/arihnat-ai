@@ -26,3 +26,11 @@ def test_chat_questions_never_change_the_feed_focus():
     current = {"companies": [], "topics": ["results"], "publishers": [], "label": "results"}
     for intent in ("question", "general"):
         assert _build_focus(None, {"intent": intent, "companies": ["Tata Motors"]}, current, "ALL") is current
+
+
+def test_filings_show_in_every_window_when_news_is_exchange_only(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "news_sources", "exchanges")
+    for value in ("today", "1d", "3d", "7d", "session"):
+        assert _includes_nse(value) is True

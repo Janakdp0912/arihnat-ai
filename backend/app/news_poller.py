@@ -3,6 +3,8 @@
 Runs every ``TICK_SECONDS`` on the server, whether or not anyone has the page
 open, and polls each source on its own clock:
 
+* the NSE and BSE filing feeds every ``EXCHANGE_OPEN`` seconds (intraday
+  traders act on them, so they get the shortest clock),
 * publishers' own RSS feeds (fastest: minutes after publishing) every
   ``DIRECT_OPEN`` seconds while that source's market is open,
 * Google News searches, which index stories later and must not be hammered,
@@ -22,19 +24,24 @@ import logging
 import random
 import threading
 import time
+from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
 from .db import SessionLocal
+from .filings import read_filings_by_id
 from .logging_setup import logged
 from .market_session import market_context
-from .sources import NEWS_FEEDS, Feed, host_paused
+from .models import NewsItem
+from .sources import EXCHANGE_FEEDS, NEWS_FEEDS, Feed, host_paused
 
 log = logging.getLogger(__name__)
 
-TICK_SECONDS = 30
+TICK_SECONDS = 5
+EXCHANGE_OPEN, EXCHANGE_CLOSED = 10, 30
 DIRECT_OPEN, DIRECT_CLOSED = 60, 300
 SEARCH_OPEN, SEARCH_CLOSED = 180, 600
 LABEL_BATCH = 24
+FILING_BUDGET = 8  # seconds labelling waits for new filings' documents
 SEARCH_HOSTS = ("news.google.com",)
 #: Google News answers 429 when asked too much at once: at most this many
 #: searches per tick (the rest stay due and go next tick, most overdue first).
@@ -52,6 +59,8 @@ def is_search(feed: Feed) -> bool:
 
 def interval_for(feed: Feed, open_markets: set[str]) -> int:
     is_open = feed.market in open_markets
+    if feed in EXCHANGE_FEEDS:
+        return EXCHANGE_OPEN if is_open else EXCHANGE_CLOSED
     if is_search(feed):
         return SEARCH_OPEN if is_open else SEARCH_CLOSED
     return DIRECT_OPEN if is_open else DIRECT_CLOSED
@@ -133,10 +142,29 @@ def poll(market: str = "ALL", force: bool = False) -> dict:
         took = time.perf_counter() - started
         if inserted:
             log.info("News poller: %d new stories from %d feeds in %.1fs", len(inserted), len(due), took)
+            _log_delay(inserted)
             _label_in_background(inserted)
         return {"polled": len(due), "inserted": len(inserted)}
     finally:
         _lock.release()
+
+
+def _log_delay(ids: list[int]) -> None:
+    """How long new filings took to reach us after the exchange's own timestamp."""
+    db = SessionLocal()
+    try:
+        cutoff = datetime.utcnow() - timedelta(hours=1)  # older: a restart catching up
+        delays = sorted(
+            (row.fetched_at - row.published_at).total_seconds()
+            for row in db.query(NewsItem).filter(NewsItem.id.in_(ids), NewsItem.published_at >= cutoff)
+        )
+        if delays:
+            log.info("News delay after publishing: median %.0fs, worst %.0fs (%d stories)",
+                     delays[len(delays) // 2], delays[-1], len(delays))
+    except Exception as exc:  # noqa: BLE001 - a measurement must never stop polling
+        log.debug("Could not measure news delay: %s", exc)
+    finally:
+        db.close()
 
 
 def _label_in_background(ids: list[int]) -> None:
@@ -145,11 +173,18 @@ def _label_in_background(ids: list[int]) -> None:
     def run():
         from .pipeline import label_pending
 
+        # Read the filings first, so the first label already knows what is inside
+        # them. Slow ones are labelled from the headline and redone by filing_job.
+        read_filings_by_id(ids, budget=FILING_BUDGET)
         with _label_lock:
             try:
                 label_pending(ids, LABEL_BATCH)
             except Exception as exc:  # noqa: BLE001
                 log.warning("News poller: labelling failed (will retry later): %s", exc)
+        # Alert followed stocks now, not at the next scheduled scan.
+        from .monitor import run_in_background
+
+        run_in_background()
 
     threading.Thread(target=run, name="poller-label", daemon=True).start()
 

@@ -217,8 +217,8 @@ export default function NewsAssistant({ market, aiEnabled, onOpenStory }: Props)
         )}
       </form>
       <p className="browse-preference-note">
-        Prices are live quotes from Yahoo Finance (can be ~15 minutes delayed; last close when the
-        market is shut). Everything else is the AI&apos;s general knowledge and can be out of date.
+        Prices are NSE/BSE quotes from Angel One (last close when the market is shut); other
+        markets have no price. Everything else is the AI&apos;s general knowledge and can be out of date.
         For information only, not investment advice.
       </p>
     </section>

@@ -1,4 +1,4 @@
-import type {
+import type { Forecast,
   ResearchCompany, ResearchCompanyRow, ResearchLatest, ResearchReportDetail, ResearchStatus, RatingChanges,
   AnalysisStock, HistoryPeriod, MonitorState, OpeningRange, PriceHistory,
   AssistantReply, AssistantTurn, NewsFocus, PreferredState, StockPick,
@@ -14,11 +14,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
   })
+  // The session ran out: reload so the login screen is shown.
+  if (response.status === 401) window.location.reload()
   if (!response.ok) {
     let detail = await response.text()
     try {
       const parsed = JSON.parse(detail)
-      detail = parsed.detail || parsed.message || detail
+      // A validation error (422) sends a list of problems, not a sentence.
+      detail = Array.isArray(parsed.detail)
+        ? parsed.detail.map((problem: { msg?: string }) => problem.msg).join('; ')
+        : parsed.detail || parsed.message || detail
     } catch { /* plain text response */ }
     throw new Error(detail.slice(0, 240))
   }
@@ -82,6 +87,9 @@ export const api = {
   monitorRun: () => request<{ started: boolean }>('/api/monitor/run', { method: 'POST' }),
   newsSummary: (id: number) => request<NewsSummary>(`/api/news/${id}/summary`),
   newsStory: (id: number) => request<NewsStory>(`/api/news/${id}/story`),
+  priceForecast: (id: number, stock: { symbol: string; exchange: string }) =>
+    request<Forecast>(`/api/forecast/${id}?${params({ symbol: stock.symbol, exchange: stock.exchange })}`,
+      { method: 'POST' }),
   markViewed: (id: number) =>
     request<{ ok: boolean; news_id: number }>(`/api/news/${id}/view`, { method: 'POST' }),
   viewedNews: (market?: string) =>

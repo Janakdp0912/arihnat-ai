@@ -39,7 +39,7 @@ export function useStoryModals({ market, notify, onViewed, onOpenReport }: Optio
   const [polls, setPolls] = useState(0)
   useEffect(() => { setPolls(0) }, [detailId])
   useEffect(() => {
-    if (detailId === null || !detail || polls >= 3) return
+    if (detailId === null || !detail || polls >= 10) return
     if (detail.article_status !== 'reading' && !detail.ai_pending) return
     const id = detailId
     const timer = window.setTimeout(() => {
@@ -47,7 +47,7 @@ export function useStoryModals({ market, notify, onViewed, onOpenReport }: Optio
         .then((value) => { setDetail((current) => (current && current.news.id === id ? value : current)) })
         .catch(() => { /* keep showing what we have */ })
         .finally(() => setPolls((n) => n + 1))
-    }, 12000)
+    }, 3000)
     return () => window.clearTimeout(timer)
   }, [detailId, detail, polls])
 

@@ -197,6 +197,7 @@ class PricePointOut(UTCModel):
 
 
 class PriceHistoryOut(UTCModel):
+    adjusted: bool = True  # False: the change over the period cannot be trusted
     available: bool
     symbol: str
     exchange: str
@@ -212,6 +213,9 @@ class PriceHistoryOut(UTCModel):
     low: Optional[float] = None
     as_of: Optional[str] = None
     note: str = ""
+    previous_close: Optional[float] = None
+    source: str = ""
+    live: bool = False
 
 
 class OpeningRangeLatestOut(BaseModel):
@@ -363,6 +367,7 @@ class WatchlistQuoteOut(WatchlistItemOut):
     available: bool = False
     note: str = ""
     as_of: Optional[datetime] = None
+    source: str = ""
 
 
 class WatchlistSearchOut(UTCModel):

@@ -33,3 +33,27 @@ def test_three_and_seven_days_stay_forward():
 def test_today_and_live_session_stay_newest_first():
     assert [i.title for i in _ordered_for_range(sample(), "today")] == ["newest", "middle", "oldest"]
     assert [i.title for i in _ordered_for_range(sample(), "session")] == ["newest", "middle", "oldest"]
+
+
+def test_a_capped_window_keeps_the_newest_stories(monkeypatch):
+    """A 7-day list that cannot fit everything must lose old stories, not today's."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app import routes
+    from app.db import Base
+    from app.models import NewsItem
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    start = datetime.utcnow() - timedelta(days=5)
+    with Session(engine) as db:
+        for n in range(40):
+            db.add(NewsItem(
+                title=f"Company number {n} wins a large new order", url=f"https://x/{n}", body="",
+                source_key="t", source_name=f"Source {n}", market="INDIA", content_hash=str(n),
+                published_at=start + timedelta(hours=n),
+            ))
+        db.commit()
+        items = routes._build_feed(db, "7d", 5, "INDIA", "", "all")
+    assert [i.title.split()[2] for i in items] == ["35", "36", "37", "38", "39"]

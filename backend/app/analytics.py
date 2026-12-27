@@ -230,12 +230,21 @@ def yahoo_symbol(symbol: str, exchange: str) -> str:
 
 
 def _load_prices(symbol: str, exchange: str):
+    """(dates, closes, volumes) for the last 3 months, or None."""
+    from .price_history import _angel_series
+    from .quotes import yahoo_prices_allowed
+
+    ticker = yahoo_symbol(symbol, exchange)
+    data = _angel_series(ticker, "3mo", "1d")
+    if data and len(data[1]) >= 6:
+        return data
+    if not yahoo_prices_allowed():
+        return None
     try:
         import pandas as pd
         import yfinance as yf
     except ImportError:
         return None
-    ticker = yahoo_symbol(symbol, exchange)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
@@ -296,7 +305,7 @@ MONTH = 21
 def price_analytics(symbol: str, exchange: str) -> dict:
     result = {
         "available": False,
-        "note": "Price data is unavailable from the public provider right now.",
+        "note": "Price data is unavailable right now (Angel One, NSE and BSE only).",
         "symbol": symbol,
         "exchange": exchange,
         "currency": "INR" if exchange in ("NSE", "BSE") else "USD",
@@ -333,7 +342,7 @@ def price_analytics(symbol: str, exchange: str) -> dict:
 
     result.update({
         "available": True,
-        "note": "Daily close, Yahoo Finance. Indicator values are computed from this series.",
+        "note": "Daily closes. Indicator values are computed from this series.",
         "last_close": closes[-1],
         "change_1d": pct(closes[-1], closes[-2]),
         "change_7d": pct(closes[-1], closes[-8]) if len(closes) >= 8 else None,

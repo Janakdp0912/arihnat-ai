@@ -56,7 +56,7 @@ NIFTY50: list[tuple[str, str, list[str]]] = [
     ("SHRIRAMFIN", "Shriram Finance", ["shriram finance", "shriram transport"]),
     ("SUNPHARMA", "Sun Pharmaceutical", ["sun pharma", "sun pharmaceutical"]),
     ("TATACONSUM", "Tata Consumer Products", ["tata consumer", "tata consumer products"]),
-    ("TATAMOTORS", "Tata Motors", ["tata motors"]),
+    ("TMCV", "Tata Motors", ["tata motors"]),
     ("TATASTEEL", "Tata Steel", ["tata steel"]),
     ("TCS", "Tata Consultancy Services", ["tata consultancy", "tcs"]),
     ("TECHM", "Tech Mahindra", ["tech mahindra"]),

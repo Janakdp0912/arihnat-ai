@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { marketLabel } from '../shared/market'
 import { usePersistentState } from '../shared/usePersistentState'
 import Header, { type Theme } from './Header'
@@ -8,6 +8,7 @@ import WelcomeScreen from './WelcomeScreen'
 import { TABS, type Tab } from './tabs'
 import { useBanner } from './useBanner'
 import { useDeskData } from './useDeskData'
+import type { NewsTicker } from '../shared/types'
 import SummaryStrip from '../features/home/SummaryStrip'
 import NewsFeedPanel from '../features/news/NewsFeedPanel'
 import NewsDetailModal from '../features/news/NewsDetailModal'
@@ -17,21 +18,22 @@ import NewsAssistant from '../features/news/NewsAssistant'
 import NewsSections from '../features/news/NewsSections'
 import { useNewsFeed } from '../features/news/useNewsFeed'
 import { useStoryModals } from '../features/news/useStoryModals'
-import MorningPanel from '../features/morning/MorningPanel'
-import AnalysisPanel from '../features/analysis/AnalysisPanel'
-import ReportsPanel from '../features/research/ReportsPanel'
 import { selectAnalysisStock } from '../features/analysis/selection'
 import { useMorning } from '../features/morning/useMorning'
-import MoversPanel from '../features/movers/MoversPanel'
-import WatchlistPanel from '../features/watchlist/WatchlistPanel'
 import { useWatchlist } from '../features/watchlist/useWatchlist'
 import ReportDetailModal from '../features/brokerage/ReportDetailModal'
 import { useBrokerage } from '../features/brokerage/useBrokerage'
-import MonitorPanel from '../features/monitor/MonitorPanel'
 import AlertToasts from '../features/monitor/AlertToasts'
 import { useMonitor } from '../features/monitor/useMonitor'
-import HistoryPanel from '../features/history/HistoryPanel'
 import { useHistory } from '../features/history/useHistory'
+
+const MorningPanel = lazy(() => import('../features/morning/MorningPanel'))
+const AnalysisPanel = lazy(() => import('../features/analysis/AnalysisPanel'))
+const ReportsPanel = lazy(() => import('../features/research/ReportsPanel'))
+const MoversPanel = lazy(() => import('../features/movers/MoversPanel'))
+const WatchlistPanel = lazy(() => import('../features/watchlist/WatchlistPanel'))
+const MonitorPanel = lazy(() => import('../features/monitor/MonitorPanel'))
+const HistoryPanel = lazy(() => import('../features/history/HistoryPanel'))
 
 const TAB_IDS = TABS.map((t) => t.id)
 
@@ -77,6 +79,18 @@ export default function App() {
     market, notify, onViewed: history.setViewed, onOpenReport: brokerage.openReport,
   })
 
+  function analyse(stock: NewsTicker) {
+    selectAnalysisStock({
+      symbol: stock.symbol,
+      exchange: stock.exchange,
+      name: stock.company_name,
+      market: stock.market,
+      query: '',
+    })
+    stories.closeStory()
+    setTab('analysis')
+  }
+
   monitor.opener.current = (newsId) => {
     stories.openStory(newsId)
     monitor.markStoryRead(newsId)
@@ -118,6 +132,17 @@ export default function App() {
     )
   }
 
+  // The home rating-change cards open Brokerage on "New buys & downgrades",
+  // for the 7 days the cards count, from the top of the page.
+  function openRatingChanges() {
+    try {
+      sessionStorage.setItem('ari-reports-view', 'changes')
+      sessionStorage.removeItem('ari-changes-days')
+    } catch { /* storage blocked: the tab still opens */ }
+    scrollByTab.current.brokerage = 0
+    setTab('brokerage')
+  }
+
   const counts: Partial<Record<Tab, number>> = {
     news: news.feed.length,
     morning: morning.run?.items.length ?? 0,
@@ -149,6 +174,8 @@ export default function App() {
         <TabNav active={tab} counts={counts} onChange={setTab} />
 
         <main key={tab} className="view-transition">
+          {/* Tabs other than Home and News are downloaded when first opened. */}
+          <Suspense fallback={<div className="panel loading">Loading…</div>}>
           {tab === 'home' ? (
             desk.loading && !desk.summary
               ? <div className="panel loading">Preparing briefing…</div>
@@ -157,6 +184,7 @@ export default function App() {
                   summary={desk.summary}
                   onOpenNews={stories.openStory}
                   onGoTo={setTab}
+                  onOpenRatingChanges={openRatingChanges}
                 />
               )
           ) : tab === 'news' ? (
@@ -189,6 +217,7 @@ export default function App() {
                       : undefined
                 }
                 items={news.feed}
+                onAnalyse={analyse}
                 range={news.range}
                 loading={news.feedLoading}
                 live
@@ -239,11 +268,12 @@ export default function App() {
               onOpenNews={stories.openStory}
             />
           )}
+          </Suspense>
         </main>
 
         <footer>
-          For research and information only. Not investment advice. Sentiment, impact and rankings
-          are AI judgements, not forecasts. Verify brokerage calls against the original report.
+          For research and information only. Not investment advice. Sentiment, impact, rankings
+          and price estimates are AI judgements, not guarantees. Verify brokerage calls against the original report.
         </footer>
 
         <AlertToasts
@@ -273,17 +303,7 @@ export default function App() {
             loading={stories.detailLoading}
             error={stories.detailError}
             onClose={stories.closeStory}
-            onAnalyse={(stock) => {
-              selectAnalysisStock({
-                symbol: stock.symbol,
-                exchange: stock.exchange,
-                name: stock.company_name,
-                market: stock.market,
-                query: '',
-              })
-              stories.closeStory()
-              setTab('analysis')
-            }}
+            onAnalyse={analyse}
           />
         )}
         {brokerage.reportId !== null && (

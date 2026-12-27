@@ -51,8 +51,9 @@ def test_strict_robots_reading_honours_case():
 
 
 def test_only_approved_domains():
-    assert broker_for_url("https://arihantresearch.arihantcapital.com/a.pdf")["key"] == "arihant"
-    assert broker_for_url("https://evil-arihantcapital.com/a.pdf") is None
+    assert broker_for_url("https://research.hdfcsec.com/a.pdf")["key"] == "hdfcsec"
+    assert broker_for_url("https://evil-hdfcsec.com/a.pdf") is None
+    assert broker_for_url("https://www.plindia.com/a.pdf") is None  # not on the user's list
     assert broker_for_url("https://example.com/a.pdf") is None
 
 
@@ -123,7 +124,7 @@ def test_read_keeps_only_proven_numbers(db, monkeypatch):
              "summary": ["a", "b", "c"], "outlook": "up", "call_type": "research"},
             {"company": "Imaginary Corp", "rating": "Buy", "rating_quote": "Buy it"},  # not in text
         ]})
-    report = _report(db, "Prabhudas Lilladher")
+    report = _report(db, "HDFC Securities")
     assert extract.read_report(db, report) == 1
     call = report.calls[0]
     assert (call.symbol, call.rating, call.target_price, call.prior_target) == ("TATASTEEL", "buy", 186, 190)
@@ -149,7 +150,7 @@ def test_consolidated_view_cites_real_calls(db, monkeypatch):
                            "target_quote": "revised TP of INR186", "outlook": "up"}]}
     monkeypatch.setattr(extract, "complete_json", fake)
     monkeypatch.setattr(consolidate, "complete_json", fake)
-    for broker in ("Prabhudas Lilladher", "Axis Securities"):
+    for broker in ("HDFC Securities", "Axis Securities"):
         extract.read_report(db, _report(db, broker))
     db.commit()
     view = consolidate.build_view(db, "TATASTEEL")

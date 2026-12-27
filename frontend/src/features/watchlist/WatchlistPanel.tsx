@@ -9,14 +9,14 @@ interface Props {
   watchlist: Watchlist
 }
 
-// Pinned companies from any exchange with delayed live quotes.
+// Pinned companies from any exchange; live quotes for NSE/BSE.
 export default function WatchlistPanel({ watchlist }: Props) {
   const { quotesAt, quotesBusy, loadQuotes, setError } = watchlist
   const [search, setSearch] = useSessionState('ari-watchlist-search', '')
   const [results, setResults] = useState<WatchlistSearch[]>([])
   const [searching, setSearching] = useState(false)
 
-  // Global company search is debounced so typing does not hit Yahoo per key.
+  // Global company search is debounced so typing does not search on every key.
   useEffect(() => {
     const text = search.trim()
     if (text.length < 2) {
@@ -51,8 +51,8 @@ export default function WatchlistPanel({ watchlist }: Props) {
         <div>
           <h2>Watchlist · live movement</h2>
           <p className="muted">
-            Pin any listed company in the world — India, US or any other exchange. Prices
-            refresh every 30 seconds while this tab is open and are delayed by the provider.
+            Pin any listed company. Prices come from Angel One for NSE and BSE and refresh
+            while this tab is open; other exchanges show no price.
           </p>
         </div>
         <div className="priority-actions">
@@ -102,7 +102,9 @@ export default function WatchlistPanel({ watchlist }: Props) {
       {watchlist.message && <p className="wl-note">{watchlist.message}</p>}
       {watchlist.error && <p className="wl-error">{watchlist.error}</p>}
 
-      {watchlist.quotes.length === 0 ? (
+      {!watchlist.loaded && !watchlist.error ? (
+        <p className="muted">Loading your watchlist…</p>
+      ) : watchlist.quotes.length === 0 ? (
         <div className="empty wl-empty">
           <div className="empty-icon">☆</div>
           <h3>Your watchlist is empty</h3>
@@ -162,7 +164,9 @@ export default function WatchlistPanel({ watchlist }: Props) {
                     }`}>
                       {item.market_open === true ? 'open' : item.market_open === false ? 'closed' : 'global'}
                     </span>
-                    <div className="ticker-symbol">{item.market_label}</div>
+                    <div className="ticker-symbol">
+                      {item.market_label}{item.available && item.source ? ` · ${item.source}` : ''}
+                    </div>
                   </td>
                   <td className="center">
                     <button

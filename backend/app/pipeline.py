@@ -16,9 +16,13 @@ from .logging_setup import logged
 from .config import settings
 from .analytics import headline_subject, resolve_equity
 from .db import SessionLocal
+from .brokers import mentions_allowed
+from .factcheck import Checker
+from .filings import source_text
 from .heuristics import BUY_WORDS, HOLD_WORDS, KNOWN_BROKERS, SELL_WORDS
 from .llm import ai_available, complete_json
 from .models import (
+    WipedStory,
     BrokerageAction,
     BrokerageReport,
     BrokerageSource,
@@ -72,14 +76,14 @@ def seed_reference_data(db: Session) -> dict:
         ))
         sources_added += 1
 
-    # Upsert the 14 priority-1 sites even when a generic broker row already exists.
+    # Upsert the priority-1 sites even when a generic broker row already exists.
     def normalise(value: str) -> str:
         return re.sub(r"[^a-z0-9]", "", value.lower())
 
     preferred_by_name = {b["name"]: b for b in PREFERRED_BROKERS}
     preferred_lookup = {normalise(b["name"]): b for b in PREFERRED_BROKERS}
     for alias, canonical in {
-        "antique": "Antique Stock Broking", "icicidirect": "ICICI Securities",
+        "icicidirect": "ICICI Securities",
         "motilaloswalfinancial": "Motilal Oswal", "kotak": "Kotak Securities",
     }.items():
         preferred_lookup[normalise(alias)] = preferred_by_name[canonical]
@@ -111,13 +115,22 @@ def seed_reference_data(db: Session) -> dict:
 # Ingestion
 # --------------------------------------------------------------------------- #
 
-@logged()
+def _known_hashes(db: Session) -> set[str]:
+    """Stories already stored, or removed by the weekly wipe."""
+    stored = select(NewsItem.content_hash).execution_options(all_news=True)
+    return set(db.execute(stored).scalars()) | set(db.execute(select(WipedStory.content_hash)).scalars())
+
+
+@logged(quiet_when_idle=True)
 async def ingest_news(db: Session, feeds=None) -> dict:
-    existing = set(db.execute(select(NewsItem.content_hash)).scalars().all())
+    existing = _known_hashes(db)
     items = await fetch_all(
         feeds if feeds is not None else NEWS_FEEDS,
         is_known=lambda url: _hash(url) in existing,
     )
+    # Most polls find nothing new: skip the write and the page-cache reset.
+    if all(_hash(i["url"] if len(i["url"]) > 12 else i["title"]) in existing for i in items):
+        return {"fetched": 0, "inserted": 0, "inserted_ids": []}  # nothing new: logged quietly
     return store_news_items(db, items)
 
 
@@ -125,7 +138,7 @@ async def ingest_news(db: Session, feeds=None) -> dict:
 @invalidates
 def store_news_items(db: Session, items: list[dict]) -> dict:
     """Store normalized news from RSS or Firecrawl through the same path."""
-    existing = set(db.execute(select(NewsItem.content_hash)).scalars().all())
+    existing = _known_hashes(db)
     inserted = 0
     inserted_ids: list[int] = []
     for item in items:
@@ -164,7 +177,7 @@ async def ingest_brokerage(db: Session, feeds=None) -> dict:
     for item in items:
         feed = source_by_key[item["feed_key"]]
         key = _hash(item["url"] if len(item["url"]) > 12 else item["title"])
-        if key in existing:
+        if key in existing or not mentions_allowed(f"{item['title']} {item['body']}"):
             continue
         source = existing_sources.get(feed.name)
         if not source and feed.name.endswith(" (priority)"):
@@ -254,7 +267,8 @@ CLASSIFY_SYSTEM = (
     "tickers must come only from that story's candidate_tickers. If the story is about a listed "
     "company that is not among the candidates, leave tickers empty and give the company name in "
     "company. If it is not about one specific listed company (market wrap, macro, index move), "
-    "leave both empty. "
+    "leave both empty. Never tag an ETF or index fund unless the story is about that fund "
+    "itself: a sector or index move names no stock of its own. "
     f"event_type is one of {EVENT_TYPES}. "
     "sentiment: Bullish if the news is likely to help the stock, Bearish if likely to hurt it, "
     "Neutral if routine, mixed or unclear. impact: how large a price reaction this news could "
@@ -359,7 +373,8 @@ def _reuse_twin_labels(db: Session, items: list[NewsItem]) -> tuple[dict, list[N
     remaining, now = [], datetime.utcnow()
     for item in items:
         twin = twins.get(keyed[item.id])
-        if twin is None or twin.market != item.market:
+        # Filings of one company can share a headline: their documents must match too.
+        if twin is None or twin.market != item.market or (item.filing_text or "") != (twin.filing_text or ""):
             remaining.append(item)
             continue
         db.execute(delete(NewsSignal).where(NewsSignal.news_item_id == item.id))
@@ -409,7 +424,7 @@ def classify_news_items(
                 "id": item.id,
                 "market": item.market,
                 "headline": item.title,
-                "text": (item.body or "")[:1200],
+                "text": source_text(item)[:3500 if item.filing_text else 1200],
                 "candidate_tickers": [
                     {"symbol": t.symbol, "name": t.company_name, "exchange": t.exchange}
                     for t in candidates[item.id]
@@ -436,6 +451,8 @@ def classify_news_items(
                 item.ai_attempts = (item.ai_attempts or 0) + 1
                 continue
             label = _ai_label(row)
+            checker = Checker(item.title, source_text(item), item.published_at, item.fetched_at)
+            label["reasoning"] = checker.clean(label["reasoning"], f"tag of story {item.id}")
             db.execute(delete(NewsSignal).where(NewsSignal.news_item_id == item.id))
             linked = _ai_tickers(db, item, candidates[item.id], row)
             for ticker in linked:
@@ -515,8 +532,10 @@ def build_rankings(db: Session, lookback_days: int = 14, max_candidates: int = 3
             "symbol": f"{ticker.exchange}:{ticker.symbol}",
             "company": ticker.company_name,
             "ticker_id": ticker.id,
-            "signals": [], "sources": set(), "evidence_ids": [],
+            "signals": [], "sources": set(), "evidence_ids": [], "originals": [],
         })
+        # The stories themselves, to check the AI's figures against (not earlier AI text).
+        g["originals"].append([item.title, source_text(item), item.published_at, item.fetched_at])
         g["signals"].append({
             "evidence_id": item.id,
             "headline": item.title[:200],
@@ -575,14 +594,17 @@ def build_rankings(db: Session, lookback_days: int = 14, max_candidates: int = 3
         direction = str(entry.get("direction", "mixed")).lower()
         confidence = str(entry.get("confidence", "medium")).lower()
         created += 1
+        checker = Checker(g["originals"], len(g["signals"]), len(g["sources"]))
+        reasoning = checker.clean(str(entry.get("reasoning", "")), f"Movers reason {g['symbol']}")
+        headline = checker.clean(str(entry.get("signal") or ""), f"Movers signal {g['symbol']}")
         db.add(Ranking(
             run_at=run_at,
             ticker_id=g["ticker_id"],
             rank=created,
             direction=direction if direction in DIRECTIONS else "mixed",
             confidence=confidence if confidence in CONFIDENCES else "medium",
-            reasoning=str(entry.get("reasoning", ""))[:3000],
-            signal=clean_signal(entry.get("signal")),
+            reasoning=reasoning[:3000] or "Explanation held back: a figure in it was not in the stories.",
+            signal=clean_signal(headline or g["signals"][0]["headline"]),
             score=float(16 - created),
             impact=clean_impact(entry.get("impact")) or "low",
             evidence_ids=valid_evidence,

@@ -14,6 +14,7 @@ from .monitor_api import router as monitor_router
 from .research.api import router as research_router
 from .routes import router
 from .tracked_news_api import router as preferred_router
+from . import angelone, auth
 from .scheduler import start_scheduler, stop_scheduler
 
 import logging
@@ -55,6 +56,9 @@ app = FastAPI(
 )
 
 _extra_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+
+# Registered before CORS so that a refused request still carries CORS headers.
+app.middleware("http")(auth.guard)
 
 app.add_middleware(
     CORSMiddleware,
@@ -101,6 +105,7 @@ async def log_requests(request: Request, call_next):
         request_id.reset(token)
 
 
+app.include_router(auth.router)
 app.include_router(preferred_router, prefix="/api")  # before /news/{id}-style routes
 app.include_router(router)
 app.include_router(research_router, prefix="/api")
@@ -149,7 +154,9 @@ def on_startup():
         threading.Thread(target=refresh_nse_master, name="nse-equity-list", daemon=True).start()
 
     threading.Thread(target=research_catch_up, name="research-catch-up", daemon=True).start()
+    auth.warn_if_open()
     start_scheduler()
+    angelone.warm_up()  # load the symbol list before the first quote is asked for
 
 
 @app.on_event("shutdown")

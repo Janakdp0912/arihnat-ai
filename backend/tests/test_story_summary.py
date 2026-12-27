@@ -35,7 +35,7 @@ def test_overview_and_key_points_are_stored_and_reused(db, monkeypatch):
                 "key_points": ["• Deal value $1 bn", "Deal value $1 bn", "", "Client not named"]}
 
     monkeypatch.setattr(story_summary, "complete_json", fake)
-    item = make_item(db)
+    item = make_item(db, body="The deal is worth $1 bn. " + "b" * 500)
     text, points, source = story_summary.summarise_full(db, item, [])
     assert source == "ai" and text.startswith("Infosys won")
     assert points == ["Deal value $1 bn", "Client not named"]  # cleaned and de-duplicated
@@ -70,3 +70,10 @@ def test_without_ai_the_article_or_a_notice_is_shown(db, monkeypatch):
 def test_current_checks_format():
     assert not story_summary._current(SimpleNamespace(summary="x", model="claude"), None)
     assert story_summary._current(SimpleNamespace(summary="x", model="detail-v2 b100 haiku"), None)
+
+
+def test_a_figure_not_in_the_article_is_not_shown(db, monkeypatch):
+    monkeypatch.setattr(story_summary, "complete_json", lambda *a, **k: {
+        "summary": "Infosys won a deal. It is worth $3 bn.", "key_points": ["Deal value $3 bn"]})
+    text, points, _ = story_summary.summarise_full(db, make_item(db), [])
+    assert text == "Infosys won a deal." and points == []
